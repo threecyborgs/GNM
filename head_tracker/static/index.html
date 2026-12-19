@@ -1,0 +1,1544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>GNM Head-Tracking Studio</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #131822;
+    --panel-2: #1a2130;
+    --border: #263146;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --accent: #4f9cff;
+    --accent-2: #34d399;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    font-size: 13px;
+    overflow: hidden;
+  }
+  .app {
+    display: grid;
+    grid-template-rows: 54px 1fr;
+    height: 100vh;
+    width: 100vw;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 18px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    gap: 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 650;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent-2);
+    box-shadow: 0 0 10px var(--accent-2);
+  }
+  .brand-dot.offline { background: var(--warn); box-shadow: 0 0 10px var(--warn); }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  button, select {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 11px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+    white-space: nowrap;
+  }
+  button:hover, select:hover { border-color: var(--accent); background: #202a3d; }
+  button.primary {
+    background: linear-gradient(135deg, #2563eb, #3b82f6);
+    border-color: #60a5fa;
+    color: #fff;
+    font-weight: 600;
+  }
+  button.primary:hover { filter: brightness(1.1); }
+  button.active-cam {
+    background: linear-gradient(135deg, #dc2626, #ef4444);
+    border-color: #f87171;
+    color: #fff;
+    font-weight: 600;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(52, 211, 153, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    color: var(--accent-2);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .status-pill.searching {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: var(--warn);
+  }
+
+  .main {
+    display: grid;
+    grid-template-columns: 1fr 1fr 330px;
+    gap: 10px;
+    padding: 10px;
+    min-height: 0;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.015);
+    font-size: 12px;
+    font-weight: 600;
+    color: #cbd5e1;
+    gap: 8px;
+  }
+  .card-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 400;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .card-controls label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .card-controls input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+  .card-controls input[type="range"] { width: 64px; accent-color: var(--accent); cursor: pointer; }
+
+  .stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 35%, #161d2b 0%, #090c11 100%);
+    overflow: hidden;
+  }
+  .media-wrap {
+    position: relative;
+    max-width: 100%;
+    max-height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .media-wrap.mirrored { transform: scaleX(-1); }
+  #videoFeed, #sampleCanvas {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: 4px;
+  }
+  #videoFeed { display: none; }
+  .overlay-layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  #studioCanvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+  }
+  #studioCanvas:active { cursor: grabbing; }
+  .stage-hint {
+    position: absolute;
+    bottom: 8px;
+    left: 10px;
+    font-size: 11px;
+    color: rgba(203, 213, 225, 0.7);
+    background: rgba(11, 14, 20, 0.72);
+    padding: 3px 8px;
+    border-radius: 5px;
+    pointer-events: none;
+  }
+
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .sidebar::-webkit-scrollbar { width: 6px; }
+  .sidebar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+  .section-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .metric {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 8px;
+    text-align: center;
+  }
+  .metric-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .metric-val { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .metric-val.pitch { color: #f87171; }
+  .metric-val.yaw { color: #34d399; }
+  .metric-val.roll { color: #60a5fa; }
+
+  .perf-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .perf-row strong { color: var(--text); }
+  .perf-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 5px 10px;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 9px;
+  }
+  .perf-grid strong { color: var(--text); }
+  .accel-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .accel-badge.gpu {
+    background: rgba(52, 211, 153, 0.14);
+    border-color: rgba(52, 211, 153, 0.4);
+    color: var(--accent-2);
+  }
+  .accel-badge.cpu {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.4);
+    color: var(--warn);
+  }
+  .status-toast {
+    position: fixed;
+    top: 64px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 950;
+    display: none;
+    align-items: center;
+    gap: 10px;
+    max-width: min(640px, calc(100vw - 32px));
+    padding: 10px 14px;
+    border-radius: 9px;
+    background: rgba(26, 33, 48, 0.96);
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    color: #fde68a;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .status-toast.visible { display: flex; }
+  .status-toast button {
+    padding: 3px 8px;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .bar-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 3px;
+    background: #1e293b;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #3b82f6, #34d399);
+    border-radius: 3px;
+    transition: width 0.08s linear;
+  }
+
+  .oxr-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+  .oxr-list::-webkit-scrollbar { width: 5px; }
+  .oxr-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+  .oxr-row {
+    display: grid;
+    grid-template-columns: 140px 1fr 34px;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+  }
+  .oxr-name {
+    color: #cbd5e1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .oxr-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+  .loading-banner {
+    position: fixed;
+    inset: 0;
+    background: rgba(11, 14, 20, 0.9);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    z-index: 999;
+  }
+  .spinner {
+    width: 34px; height: 34px;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  @media (max-width: 1150px) {
+    .main { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 260px; }
+    .sidebar { grid-column: 1 / -1; flex-direction: row; overflow-x: auto; }
+    .sidebar > .card { min-width: 300px; flex: 1; }
+  }
+</style>
+</head>
+<body>
+<div class="loading-banner" id="loadingBanner">
+  <div class="spinner"></div>
+  <div style="font-size: 15px; font-weight: 600;">Loading GNM Head v4 Mesh Topology &amp; Trackers...</div>
+  <div id="loadingDetail" style="color: var(--muted); font-size: 12px;">Connecting to local GNM server</div>
+</div>
+
+<div class="status-toast" id="statusToast" role="status" aria-live="polite">
+  <span id="statusToastMsg"></span>
+  <button id="btnToastClose" type="button">Dismiss</button>
+</div>
+
+<div class="app">
+  <header>
+    <div class="brand">
+      <span class="brand-dot" id="connDot"></span>
+      <span>GNM Head-Tracking Studio</span>
+    </div>
+    <div class="toolbar">
+      <button id="btnWebcam" class="primary">Start Live Webcam</button>
+      <button id="btnNativeCam" title="Capture directly from macOS AVFoundation camera on server">Native Mac Cam</button>
+      <select id="sampleSelect" title="Bundled GNM sample videos"></select>
+      <button id="btnSample">Play Sample</button>
+      <select id="modeSelect" title="Tracking pipeline mode">
+        <option value="hybrid" selected>Hybrid Live (30-60 FPS GLR + Async GMR 3D)</option>
+        <option value="fast">GLR Fast Pose Only (Max FPS)</option>
+        <option value="gmr_sync">Full GMR 3D Sync (Max Fidelity)</option>
+      </select>
+      <select id="gmrHzSelect" title="GMR 3D mesh update pacing in Hybrid mode">
+        <option value="10" selected>GMR: 10 Hz (Auto)</option>
+        <option value="0">GMR: Max (Uncapped)</option>
+        <option value="5">GMR: 5 Hz (Eco)</option>
+      </select>
+      <button id="btnReset" title="Reset tracked ROI and identity">Reset</button>
+      <span class="status-pill searching" id="trackPill">Initializing...</span>
+    </div>
+  </header>
+
+  <div class="main">
+    <!-- Panel 1: Video / Webcam + 729-pt Landmarks + AR 3D Mesh Overlay -->
+    <div class="card">
+      <div class="card-header">
+        <span id="feedTitle">Input Feed + GNM Tracking Overlay</span>
+        <div class="card-controls">
+          <label><input type="checkbox" id="chkLandmarks" checked /> 729 Landmarks</label>
+          <label><input type="checkbox" id="chkArMesh" checked /> 3D AR Mesh</label>
+          <label><input type="range" id="arOpacity" min="0.1" max="1" step="0.05" value="0.58" title="AR mesh opacity" /></label>
+          <label><input type="checkbox" id="chkAxes" checked /> 3D Axes</label>
+          <label><input type="checkbox" id="chkMirror" checked /> Mirror Cam</label>
+        </div>
+      </div>
+      <div class="stage" id="feedStage">
+        <div class="media-wrap" id="mediaWrap">
+          <video id="videoFeed" autoplay playsinline muted></video>
+          <canvas id="sampleCanvas" width="640" height="480"></canvas>
+          <canvas id="arCanvas" class="overlay-layer"></canvas>
+          <canvas id="overlay2d" class="overlay-layer"></canvas>
+        </div>
+        <div class="stage-hint" id="feedHint">GLR 729-point landmarks + pinhole-aligned GNM v4 3D mesh</div>
+      </div>
+    </div>
+
+    <!-- Panel 2: Interactive 3D GNM Head Studio Viewport -->
+    <div class="card">
+      <div class="card-header">
+        <span>3D GNM Head v4 Mesh (17,821 vertices)</span>
+        <div class="card-controls">
+          <label><input type="checkbox" id="chkFollowPose" checked /> Follow Head Pose</label>
+          <select id="shadingSelect">
+            <option value="anatomical" selected>Anatomical</option>
+            <option value="clay">Studio Clay</option>
+            <option value="wireframe">Wireframe</option>
+          </select>
+        </div>
+      </div>
+      <div class="stage">
+        <canvas id="studioCanvas"></canvas>
+        <div class="stage-hint">Drag to orbit &middot; Scroll to zoom &middot; Double-click to reset view</div>
+      </div>
+    </div>
+
+    <!-- Panel 3: Telemetry & OpenXR Blendshapes Sidebar -->
+    <div class="sidebar">
+      <div class="card">
+        <div class="card-header">
+          <span style="display:inline-flex; align-items:center; gap:7px;">
+            <span>6-DoF Head Pose</span>
+            <span class="accel-badge" id="accelBadge">&mdash;</span>
+          </span>
+          <span id="gmrBadge" style="font-size:11px; color: var(--accent);">GMR: waiting</span>
+        </div>
+        <div class="section-body">
+          <div class="metrics-grid">
+            <div class="metric"><div class="metric-label">Pitch</div><div class="metric-val pitch" id="valPitch">0.0&deg;</div></div>
+            <div class="metric"><div class="metric-label">Yaw</div><div class="metric-val yaw" id="valYaw">0.0&deg;</div></div>
+            <div class="metric"><div class="metric-label">Roll</div><div class="metric-val roll" id="valRoll">0.0&deg;</div></div>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric"><div class="metric-label">Pos X</div><div class="metric-val" id="valX">0.0 cm</div></div>
+            <div class="metric"><div class="metric-label">Pos Y</div><div class="metric-val" id="valY">0.0 cm</div></div>
+            <div class="metric"><div class="metric-label">Depth Z</div><div class="metric-val" id="valZ">0.0 cm</div></div>
+          </div>
+          <div class="perf-row">
+            <span>Eye Gaze (H / V): <strong id="valGaze">0.0&deg; / 0.0&deg;</strong></span>
+            <span>Conf: <strong id="valConf">0%</strong></span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" id="confBar" style="width:0%"></div></div>
+          <div class="perf-grid">
+            <span>FPS: <strong id="valFps">0.0</strong></span>
+            <span>GLR: <strong id="valGlrMs">0 ms</strong></span>
+            <span>GMR: <strong id="valGmrMs">&mdash;</strong></span>
+            <span>Mesh: <strong id="valMeshMs">&mdash;</strong></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="flex: 1; min-height: 220px;">
+        <div class="card-header">
+          <span>OpenXR Blendshapes (68)</span>
+          <div class="card-controls">
+            <label><input type="checkbox" id="chkAllOxr" /> Show all 68</label>
+          </div>
+        </div>
+        <div class="section-body" style="flex:1; min-height:0;">
+          <div class="oxr-list" id="oxrList">
+            <div style="color: var(--muted); font-size: 12px;">Waiting for GMR expression update...</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Offscreen JPEG capture canvas for webcam -->
+<canvas id="captureCanvas" style="display:none;"></canvas>
+
+<script>
+(() => {
+  "use strict";
+
+  // -------------------- Matrix Helpers (column-major for WebGL2) --------------------
+  function mat4Identity() {
+    const m = new Float32Array(16);
+    m[0] = m[5] = m[10] = m[15] = 1;
+    return m;
+  }
+  function mat4Multiply(a, b) {
+    const out = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+      out[c * 4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
+      out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+      out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+      out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+    }
+    return out;
+  }
+  function mat4Perspective(fovyRad, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovyRad * 0.5);
+    const nf = 1.0 / (near - far);
+    const out = new Float32Array(16);
+    out[0] = f / aspect;
+    out[5] = f;
+    out[10] = (far + near) * nf;
+    out[11] = -1;
+    out[14] = (2 * far * near) * nf;
+    return out;
+  }
+  function mat4Translate(x, y, z) {
+    const m = mat4Identity();
+    m[12] = x; m[13] = y; m[14] = z;
+    return m;
+  }
+  function mat4RotateX(a) {
+    const m = mat4Identity(), c = Math.cos(a), s = Math.sin(a);
+    m[5] = c; m[6] = s; m[9] = -s; m[10] = c;
+    return m;
+  }
+  function mat4RotateY(a) {
+    const m = mat4Identity(), c = Math.cos(a), s = Math.sin(a);
+    m[0] = c; m[2] = -s; m[8] = s; m[10] = c;
+    return m;
+  }
+  function mat4FromRowMajor(arr16) {
+    // Convert row-major 4x4 array to column-major Float32Array
+    const m = new Float32Array(16);
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        m[c * 4 + r] = arr16[r * 4 + c];
+      }
+    }
+    return m;
+  }
+  function mat4FromMat3RowMajor(arr9) {
+    const m = mat4Identity();
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        m[c * 4 + r] = arr9[r * 3 + c];
+      }
+    }
+    return m;
+  }
+  function mat4OpenCVProjection(fx, fy, cx, cy, w, h, near, far) {
+    // Maps OpenCV camera coords (X right, Y down, Z forward > 0) to WebGL NDC
+    const m = new Float32Array(16);
+    m[0]  = 2 * fx / w;
+    m[5]  = -2 * fy / h;
+    m[8]  = 2 * cx / w - 1;
+    m[9]  = 1 - 2 * cy / h;
+    m[10] = (far + near) / (far - near);
+    m[11] = 1;
+    m[14] = -(2 * far * near) / (far - near);
+    return m;
+  }
+
+  // -------------------- Smooth Vertex Normals --------------------
+  function computeVertexNormals(positions, triangles, outNormals) {
+    outNormals.fill(0);
+    const numTri = triangles.length / 3;
+    for (let i = 0; i < numTri; i++) {
+      const i0 = triangles[i * 3] * 3;
+      const i1 = triangles[i * 3 + 1] * 3;
+      const i2 = triangles[i * 3 + 2] * 3;
+      const ax = positions[i1] - positions[i0];
+      const ay = positions[i1 + 1] - positions[i0 + 1];
+      const az = positions[i1 + 2] - positions[i0 + 2];
+      const bx = positions[i2] - positions[i0];
+      const by = positions[i2 + 1] - positions[i0 + 1];
+      const bz = positions[i2 + 2] - positions[i0 + 2];
+      const nx = ay * bz - az * by;
+      const ny = az * bx - ax * bz;
+      const nz = ax * by - ay * bx;
+      outNormals[i0] += nx; outNormals[i0 + 1] += ny; outNormals[i0 + 2] += nz;
+      outNormals[i1] += nx; outNormals[i1 + 1] += ny; outNormals[i1 + 2] += nz;
+      outNormals[i2] += nx; outNormals[i2 + 1] += ny; outNormals[i2 + 2] += nz;
+    }
+    for (let i = 0; i < outNormals.length; i += 3) {
+      const x = outNormals[i], y = outNormals[i + 1], z = outNormals[i + 2];
+      const len = Math.sqrt(x * x + y * y + z * z) || 1.0;
+      const inv = 1.0 / len;
+      outNormals[i] = x * inv;
+      outNormals[i + 1] = y * inv;
+      outNormals[i + 2] = z * inv;
+    }
+  }
+
+  function buildWireframeIndices(triangles) {
+    const numTri = triangles.length / 3;
+    const lines = new Uint32Array(numTri * 6);
+    for (let i = 0; i < numTri; i++) {
+      const a = triangles[i * 3], b = triangles[i * 3 + 1], c = triangles[i * 3 + 2];
+      const o = i * 6;
+      lines[o] = a; lines[o + 1] = b;
+      lines[o + 2] = b; lines[o + 3] = c;
+      lines[o + 4] = c; lines[o + 5] = a;
+    }
+    return lines;
+  }
+
+  // -------------------- WebGL2 Mesh Renderer --------------------
+  class GNMMeshRenderer {
+    constructor(canvas, alpha = false) {
+      this.canvas = canvas;
+      const gl = canvas.getContext("webgl2", { antialias: true, alpha, premultipliedAlpha: false });
+      if (!gl) throw new Error("WebGL2 is required but not available in this browser.");
+      this.gl = gl;
+      this.ready = false;
+      this.triCount = 0;
+      this.wireCount = 0;
+
+      const vs = `#version 300 es
+        precision highp float;
+        layout(location = 0) in vec3 aPos;
+        layout(location = 1) in vec3 aNorm;
+        layout(location = 2) in vec3 aCol;
+        uniform mat4 uProj;
+        uniform mat4 uViewModel;
+        uniform float uNormalFlip;
+        out vec3 vNorm;
+        out vec3 vCol;
+        out vec3 vViewPos;
+        void main() {
+          vec4 vp = uViewModel * vec4(aPos, 1.0);
+          vViewPos = vp.xyz;
+          vNorm = normalize(mat3(uViewModel) * aNorm) * uNormalFlip;
+          vCol = aCol;
+          gl_Position = uProj * vp;
+        }
+      `;
+      const fs = `#version 300 es
+        precision highp float;
+        in vec3 vNorm;
+        in vec3 vCol;
+        in vec3 vViewPos;
+        uniform int uMode;       // 0=anatomical, 1=clay, 2=wire-base, 3=wire-lines
+        uniform float uAlpha;
+        uniform float uCameraSign; // -1 for standard GL (-Z forward), +1 for OpenCV (+Z forward)
+        out vec4 fragColor;
+        void main() {
+          if (uMode == 3) {
+            fragColor = vec4(0.32, 0.78, 1.0, 0.42);
+            return;
+          }
+          vec3 N = normalize(vNorm);
+          if (!gl_FrontFacing) N = -N;
+          vec3 V = normalize(-vViewPos);
+          vec3 L1 = normalize(vec3(0.45, 0.55 * (-uCameraSign), -0.75 * uCameraSign));
+          vec3 L2 = normalize(vec3(-0.65, 0.2 * (-uCameraSign), -0.45 * uCameraSign));
+          vec3 L3 = normalize(vec3(0.0, -0.4 * (-uCameraSign), 0.85 * uCameraSign));
+
+          float d1 = max(dot(N, L1), 0.0);
+          float d2 = max(dot(N, L2), 0.0);
+          float d3 = max(dot(N, L3), 0.0);
+          vec3 H1 = normalize(L1 + V);
+          float spec = pow(max(dot(N, H1), 0.0), 36.0) * 0.22;
+          float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.18;
+
+          vec3 base = (uMode == 1) ? vec3(0.76, 0.79, 0.84) :
+                      (uMode == 2) ? vec3(0.11, 0.16, 0.24) : vCol;
+          vec3 lit = base * (0.26 + 0.68 * d1 + 0.24 * d2 + 0.16 * d3)
+                   + vec3(1.0, 0.96, 0.92) * spec
+                   + vec3(0.35, 0.62, 1.0) * rim;
+          fragColor = vec4(lit, uAlpha);
+        }
+      `;
+      this.prog = this._createProgram(vs, fs);
+      this.uProj = gl.getUniformLocation(this.prog, "uProj");
+      this.uViewModel = gl.getUniformLocation(this.prog, "uViewModel");
+      this.uMode = gl.getUniformLocation(this.prog, "uMode");
+      this.uAlpha = gl.getUniformLocation(this.prog, "uAlpha");
+      this.uNormalFlip = gl.getUniformLocation(this.prog, "uNormalFlip");
+      this.uCameraSign = gl.getUniformLocation(this.prog, "uCameraSign");
+    }
+
+    _compile(type, src) {
+      const gl = this.gl;
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(sh));
+      }
+      return sh;
+    }
+
+    _createProgram(vsSrc, fsSrc) {
+      const gl = this.gl;
+      const p = gl.createProgram();
+      gl.attachShader(p, this._compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(p, this._compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(p));
+      }
+      return p;
+    }
+
+    initMesh(positions, normals, colors, triangles, wireIndices) {
+      const gl = this.gl;
+      this.triCount = triangles.length;
+      this.wireCount = wireIndices.length;
+
+      this.vao = gl.createVertexArray();
+      gl.bindVertexArray(this.vao);
+
+      this.posBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, positions, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+      this.normBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.normBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, normals, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+
+      this.colBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.colBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
+
+      this.triIdxBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.triIdxBuf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
+
+      this.wireIdxBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.wireIdxBuf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, wireIndices, gl.STATIC_DRAW);
+
+      gl.bindVertexArray(null);
+      this.ready = true;
+    }
+
+    updateVertices(positions, normals) {
+      if (!this.ready) return;
+      const gl = this.gl;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, positions);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.normBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, normals);
+    }
+
+    clear(r = 0, g = 0, b = 0, a = 0) {
+      const gl = this.gl;
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.clearColor(r, g, b, a);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    }
+
+    render({ proj, viewModel, shading = "anatomical", alpha = 1.0, cameraSign = -1.0, clearColor = null }) {
+      if (!this.ready) return;
+      const gl = this.gl;
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      if (alpha < 0.99 || shading === "wireframe") {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      } else {
+        gl.disable(gl.BLEND);
+      }
+      if (clearColor) {
+        gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      } else {
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      }
+
+      gl.useProgram(this.prog);
+      gl.bindVertexArray(this.vao);
+      gl.uniformMatrix4fv(this.uProj, false, proj);
+      gl.uniformMatrix4fv(this.uViewModel, false, viewModel);
+      gl.uniform1f(this.uAlpha, alpha);
+      gl.uniform1f(this.uNormalFlip, 1.0);
+      gl.uniform1f(this.uCameraSign, cameraSign);
+
+      const modeInt = shading === "clay" ? 1 : (shading === "wireframe" ? 2 : 0);
+      gl.uniform1i(this.uMode, modeInt);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.triIdxBuf);
+      gl.drawElements(gl.TRIANGLES, this.triCount, gl.UNSIGNED_INT, 0);
+
+      if (shading === "wireframe") {
+        gl.enable(gl.BLEND);
+        gl.uniform1i(this.uMode, 3);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.wireIdxBuf);
+        gl.drawElements(gl.LINES, this.wireCount, gl.UNSIGNED_INT, 0);
+      }
+      gl.bindVertexArray(null);
+    }
+  }
+
+  // -------------------- Application State --------------------
+  const els = {
+    loadingBanner: document.getElementById("loadingBanner"),
+    loadingDetail: document.getElementById("loadingDetail"),
+    statusToast: document.getElementById("statusToast"),
+    statusToastMsg: document.getElementById("statusToastMsg"),
+    btnToastClose: document.getElementById("btnToastClose"),
+    connDot: document.getElementById("connDot"),
+    btnWebcam: document.getElementById("btnWebcam"),
+    btnNativeCam: document.getElementById("btnNativeCam"),
+    sampleSelect: document.getElementById("sampleSelect"),
+    btnSample: document.getElementById("btnSample"),
+    modeSelect: document.getElementById("modeSelect"),
+    gmrHzSelect: document.getElementById("gmrHzSelect"),
+    btnReset: document.getElementById("btnReset"),
+    trackPill: document.getElementById("trackPill"),
+    feedTitle: document.getElementById("feedTitle"),
+    mediaWrap: document.getElementById("mediaWrap"),
+    videoFeed: document.getElementById("videoFeed"),
+    sampleCanvas: document.getElementById("sampleCanvas"),
+    arCanvas: document.getElementById("arCanvas"),
+    overlay2d: document.getElementById("overlay2d"),
+    studioCanvas: document.getElementById("studioCanvas"),
+    captureCanvas: document.getElementById("captureCanvas"),
+    chkLandmarks: document.getElementById("chkLandmarks"),
+    chkArMesh: document.getElementById("chkArMesh"),
+    arOpacity: document.getElementById("arOpacity"),
+    chkAxes: document.getElementById("chkAxes"),
+    chkMirror: document.getElementById("chkMirror"),
+    chkFollowPose: document.getElementById("chkFollowPose"),
+    shadingSelect: document.getElementById("shadingSelect"),
+    chkAllOxr: document.getElementById("chkAllOxr"),
+    accelBadge: document.getElementById("accelBadge"),
+    gmrBadge: document.getElementById("gmrBadge"),
+    valPitch: document.getElementById("valPitch"),
+    valYaw: document.getElementById("valYaw"),
+    valRoll: document.getElementById("valRoll"),
+    valX: document.getElementById("valX"),
+    valY: document.getElementById("valY"),
+    valZ: document.getElementById("valZ"),
+    valGaze: document.getElementById("valGaze"),
+    valConf: document.getElementById("valConf"),
+    confBar: document.getElementById("confBar"),
+    valFps: document.getElementById("valFps"),
+    valGlrMs: document.getElementById("valGlrMs"),
+    valGmrMs: document.getElementById("valGmrMs"),
+    valMeshMs: document.getElementById("valMeshMs"),
+    oxrList: document.getElementById("oxrList"),
+  };
+
+  const textDecoder = new TextDecoder();
+  const overlay2dCtx = els.overlay2d.getContext("2d");
+  const sampleCtx = els.sampleCanvas.getContext("2d");
+  const captureCtx = els.captureCanvas.getContext("2d");
+  const LANDMARK_COLORS = Array.from({ length: 156 }, (_, h) => `hsla(${h}, 90%, 62%, 0.9)`);
+
+  const MAX_IN_FLIGHT = 2;
+  const MIN_SEND_INTERVAL_MS = 16;
+
+  let topology = null;
+  let meshTriangles = null;
+  let sharedNormals = null;
+  let studioRenderer = null;
+  let arRenderer = null;
+  let ws = null;
+  let webcamStream = null;
+  let webcamActive = false;
+  let nativeCamActive = false;
+  let inFlightFrames = 0;
+  let lastWebcamSendTime = 0;
+  let latestMeta = null;
+  let lastFrameTimes = [];
+  let bitmapSeq = 0;
+  let lastDrawnBitmapSeq = 0;
+  let lastAccelValue = null;
+  let lastOxrKey = "";
+  let toastTimer = null;
+
+  function showToast(msg, durationMs = 7000) {
+    els.statusToastMsg.textContent = msg;
+    els.statusToast.classList.add("visible");
+    if (toastTimer) clearTimeout(toastTimer);
+    if (durationMs > 0) {
+      toastTimer = setTimeout(() => {
+        els.statusToast.classList.remove("visible");
+        toastTimer = null;
+      }, durationMs);
+    }
+  }
+  function hideToast() {
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+    els.statusToast.classList.remove("visible");
+  }
+  els.btnToastClose.addEventListener("click", hideToast);
+
+  function updateAcceleratorBadge(accel) {
+    if (!accel || accel === lastAccelValue) return;
+    lastAccelValue = accel;
+    const isGpu = String(accel).toLowerCase().includes("gpu") || String(accel).toLowerCase().includes("metal");
+    els.accelBadge.textContent = isGpu ? "Metal GPU" : "CPU";
+    els.accelBadge.classList.toggle("gpu", isGpu);
+    els.accelBadge.classList.toggle("cpu", !isGpu);
+  }
+
+  // Orbit camera state for 3D Studio Viewport
+  const orbit = { yaw: 0.0, pitch: 0.05, dist: 0.56, dragging: false, lastX: 0, lastY: 0 };
+
+  function setupOrbitControls() {
+    const c = els.studioCanvas;
+    c.addEventListener("pointerdown", (e) => {
+      orbit.dragging = true;
+      orbit.lastX = e.clientX;
+      orbit.lastY = e.clientY;
+      c.setPointerCapture(e.pointerId);
+    });
+    c.addEventListener("pointermove", (e) => {
+      if (!orbit.dragging) return;
+      orbit.yaw += (e.clientX - orbit.lastX) * 0.008;
+      orbit.pitch = Math.max(-1.2, Math.min(1.2, orbit.pitch + (e.clientY - orbit.lastY) * 0.008));
+      orbit.lastX = e.clientX;
+      orbit.lastY = e.clientY;
+    });
+    c.addEventListener("pointerup", () => { orbit.dragging = false; });
+    c.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      orbit.dist = Math.max(0.28, Math.min(1.25, orbit.dist * (1 + e.deltaY * 0.001)));
+    }, { passive: false });
+    c.addEventListener("dblclick", () => {
+      orbit.yaw = 0.0; orbit.pitch = 0.05; orbit.dist = 0.56;
+    });
+  }
+
+  function resizeCanvases() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const sc = els.studioCanvas;
+    const sw = Math.max(1, Math.floor(sc.clientWidth * dpr));
+    const sh = Math.max(1, Math.floor(sc.clientHeight * dpr));
+    if (sc.width !== sw || sc.height !== sh) {
+      sc.width = sw; sc.height = sh;
+    }
+  }
+  window.addEventListener("resize", resizeCanvases);
+
+  function syncOverlaySize(w, h) {
+    if (els.overlay2d.width !== w || els.overlay2d.height !== h) {
+      els.overlay2d.width = w;
+      els.overlay2d.height = h;
+    }
+    if (els.arCanvas.width !== w || els.arCanvas.height !== h) {
+      els.arCanvas.width = w;
+      els.arCanvas.height = h;
+    }
+  }
+
+  function updateMirrorClass() {
+    const mirror = (webcamActive || nativeCamActive) && els.chkMirror.checked;
+    els.mediaWrap.classList.toggle("mirrored", mirror);
+  }
+  els.chkMirror.addEventListener("change", updateMirrorClass);
+
+  // -------------------- 2D Landmark + Axes Renderer --------------------
+  function draw2DOverlay(meta) {
+    const ctx = overlay2dCtx;
+    const w = els.overlay2d.width;
+    const h = els.overlay2d.height;
+    ctx.clearRect(0, 0, w, h);
+    if (!meta || !meta.detected) return;
+
+    // Subtle tracked face bounding box corners
+    if (meta.box) {
+      const [bx, by, bw, bh] = [meta.box[0] * w, meta.box[1] * h, meta.box[2] * w, meta.box[3] * h];
+      const corner = Math.max(10, Math.min(bw, bh) * 0.14);
+      ctx.strokeStyle = "rgba(79, 156, 255, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      // TL
+      ctx.moveTo(bx, by + corner); ctx.lineTo(bx, by); ctx.lineTo(bx + corner, by);
+      // TR
+      ctx.moveTo(bx + bw - corner, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + corner);
+      // BR
+      ctx.moveTo(bx + bw, by + bh - corner); ctx.lineTo(bx + bw, by + bh); ctx.lineTo(bx + bw - corner, by + bh);
+      // BL
+      ctx.moveTo(bx + corner, by + bh); ctx.lineTo(bx, by + bh); ctx.lineTo(bx, by + bh - corner);
+      ctx.stroke();
+    }
+
+    // 729 Dense Landmarks + 637 Connectivity Edges
+    if (els.chkLandmarks.checked && meta.landmarks && topology) {
+      const lm = meta.landmarks;
+      const conn = topology.connectivity;
+      ctx.strokeStyle = "rgba(52, 211, 153, 0.38)";
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      for (let i = 0; i < conn.length; i++) {
+        const a = conn[i][0] * 3;
+        const b = conn[i][1] * 3;
+        ctx.moveTo(lm[a] * w, lm[a + 1] * h);
+        ctx.lineTo(lm[b] * w, lm[b + 1] * h);
+      }
+      ctx.stroke();
+
+      const r = Math.max(1.2, Math.min(w, h) * 0.0028);
+      const d = r * 2;
+      for (let i = 0; i < lm.length; i += 3) {
+        const x = lm[i] * w;
+        const y = lm[i + 1] * h;
+        const unc = lm[i + 2]; // 0=sharp, 1=uncertain
+        const hue = Math.max(0, Math.min(155, Math.round(155 * (1 - unc))));
+        ctx.fillStyle = LANDMARK_COLORS[hue];
+        ctx.fillRect(x - r, y - r, d, d);
+      }
+    }
+
+    // 3D Head Coordinate Axes projected via exact pinhole intrinsics
+    if (els.chkAxes.checked && meta.model_to_cam && meta.intrinsics && topology) {
+      const m = meta.model_to_cam; // row-major 4x4
+      const { fx, fy, cx, cy } = meta.intrinsics;
+      const c = topology.mesh_center;
+      const axisLen = 0.11;
+      const projPt = (px, py, pz) => {
+        const xc = m[0] * px + m[1] * py + m[2] * pz + m[3];
+        const yc = m[4] * px + m[5] * py + m[6] * pz + m[7];
+        const zc = m[8] * px + m[9] * py + m[10] * pz + m[11];
+        if (zc <= 0.05) return null;
+        return [fx * xc / zc + cx, fy * yc / zc + cy];
+      };
+      // Anchor near nose bridge / front of head
+      const ox = c[0], oy = c[1] + 0.02, oz = c[2] + 0.10;
+      const p0 = projPt(ox, oy, oz);
+      const px = projPt(ox + axisLen, oy, oz);
+      const py = projPt(ox, oy + axisLen, oz);
+      const pz = projPt(ox, oy, oz + axisLen);
+      if (p0) {
+        const drawAxis = (p, color) => {
+          if (!p) return;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.moveTo(p0[0], p0[1]);
+          ctx.lineTo(p[0], p[1]);
+          ctx.stroke();
+        };
+        drawAxis(px, "#f87171"); // X (Red)
+        drawAxis(py, "#34d399"); // Y (Green)
+        drawAxis(pz, "#60a5fa"); // Z (Blue - gaze/front)
+      }
+    }
+  }
+
+  // -------------------- AR Mesh Overlay Render --------------------
+  function drawArMesh(meta) {
+    if (!arRenderer || !arRenderer.ready) return;
+    if (!els.chkArMesh.checked || !meta || !meta.detected || !meta.model_to_cam || !meta.intrinsics) {
+      arRenderer.clear(0, 0, 0, 0);
+      return;
+    }
+    const { fx, fy, cx, cy } = meta.intrinsics;
+    const proj = mat4OpenCVProjection(fx, fy, cx, cy, meta.width, meta.height, 0.05, 5.0);
+    const viewModel = mat4FromRowMajor(meta.model_to_cam);
+    arRenderer.render({
+      proj,
+      viewModel,
+      shading: els.shadingSelect.value,
+      alpha: parseFloat(els.arOpacity.value),
+      cameraSign: 1.0,
+      clearColor: [0, 0, 0, 0],
+    });
+  }
+
+  // -------------------- 60 FPS Studio 3D Viewport Loop --------------------
+  function studioLoop() {
+    resizeCanvases();
+    if (studioRenderer && studioRenderer.ready && topology) {
+      const aspect = els.studioCanvas.width / Math.max(1, els.studioCanvas.height);
+      const proj = mat4Perspective(38 * Math.PI / 180, aspect, 0.05, 10.0);
+
+      // Orbit camera transform
+      let view = mat4Translate(0, 0, -orbit.dist);
+      view = mat4Multiply(view, mat4RotateX(orbit.pitch));
+      view = mat4Multiply(view, mat4RotateY(orbit.yaw));
+
+      // Center GNM head at origin
+      const c = topology.mesh_center;
+      let model = mat4Translate(-c[0], -c[1], -c[2]);
+
+      if (els.chkFollowPose.checked && latestMeta && latestMeta.detected && latestMeta.r_rel) {
+        const rot = mat4FromMat3RowMajor(latestMeta.r_rel);
+        model = mat4Multiply(rot, model);
+      }
+
+      const viewModel = mat4Multiply(view, model);
+      studioRenderer.render({
+        proj,
+        viewModel,
+        shading: els.shadingSelect.value,
+        alpha: 1.0,
+        cameraSign: -1.0,
+        clearColor: [0.043, 0.055, 0.082, 1.0],
+      });
+    }
+    requestAnimationFrame(studioLoop);
+  }
+
+  // -------------------- Telemetry UI Update --------------------
+  function updateTelemetry(meta) {
+    const now = performance.now();
+    lastFrameTimes.push(now);
+    while (lastFrameTimes.length > 1 && now - lastFrameTimes[0] > 1000) {
+      lastFrameTimes.shift();
+    }
+    const fps = lastFrameTimes.length > 1
+      ? ((lastFrameTimes.length - 1) * 1000) / (lastFrameTimes[lastFrameTimes.length - 1] - lastFrameTimes[0])
+      : 0;
+    els.valFps.textContent = fps.toFixed(1);
+    els.valGlrMs.textContent = `${meta.glr_ms ?? 0} ms`;
+    els.valGmrMs.textContent = meta.gmr_ms ? `${meta.gmr_ms} ms` : "—";
+    els.valMeshMs.textContent = meta.mesh_ms ? `${meta.mesh_ms} ms` : "—";
+    if (meta.accelerator) updateAcceleratorBadge(meta.accelerator);
+
+    if (!meta.detected) {
+      els.trackPill.textContent = "Searching for face...";
+      els.trackPill.classList.add("searching");
+      els.valConf.textContent = "0%";
+      els.confBar.style.width = "0%";
+      return;
+    }
+
+    els.trackPill.textContent =
+      meta.source === "webcam" ? "Tracking Live Webcam" :
+      meta.source === "native_cam" ? "Tracking Native Mac Cam" :
+      "Tracking Sample Video";
+    els.trackPill.classList.remove("searching");
+
+    const p = meta.pose;
+    els.valPitch.textContent = `${p.pitch.toFixed(1)}°`;
+    els.valYaw.textContent = `${p.yaw.toFixed(1)}°`;
+    els.valRoll.textContent = `${p.roll.toFixed(1)}°`;
+    els.valX.textContent = `${p.x_cm.toFixed(1)} cm`;
+    els.valY.textContent = `${p.y_cm.toFixed(1)} cm`;
+    els.valZ.textContent = `${p.z_cm.toFixed(1)} cm`;
+    els.valGaze.textContent = `${p.eye_gaze_deg[0].toFixed(1)}° / ${p.eye_gaze_deg[1].toFixed(1)}°`;
+
+    const confPct = Math.round((meta.confidence || 0) * 100);
+    els.valConf.textContent = `${confPct}%`;
+    els.confBar.style.width = `${confPct}%`;
+    els.gmrBadge.textContent = meta.gmr_updates > 0 ? `GMR 3D #${meta.gmr_updates}` : "GMR: warming up...";
+
+    // Render OpenXR blendshape bars (only rebuild DOM when GMR updates or toggle changes)
+    if (meta.openxr && meta.openxr.length && topology) {
+      const oxrKey = `${meta.gmr_updates ?? 0}:${els.chkAllOxr.checked ? 1 : 0}`;
+      if (oxrKey !== lastOxrKey) {
+        lastOxrKey = oxrKey;
+        const pairs = meta.openxr.map((v, idx) => ({ name: topology.openxr_names[idx] || `ch_${idx}`, val: v }));
+        const items = els.chkAllOxr.checked
+          ? pairs
+          : pairs.slice().sort((a, b) => b.val - a.val).slice(0, 14);
+        let html = "";
+        for (const item of items) {
+          const pct = Math.max(0, Math.min(100, item.val * 100));
+          html += `<div class="oxr-row">
+            <div class="oxr-name" title="${item.name}">${item.name}</div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
+            <div class="oxr-num">${item.val.toFixed(2)}</div>
+          </div>`;
+        }
+        els.oxrList.innerHTML = html;
+      }
+    }
+  }
+
+  // -------------------- Binary WebSocket Packet Handling (v2: 16-byte header) --------------------
+  function handleBinaryPacket(buf) {
+    if (buf.byteLength < 16) return;
+    const dv = new DataView(buf);
+    const jsonLen = dv.getUint32(0, true);
+    const lmLen = dv.getUint32(4, true);
+    const vertsLen = dv.getUint32(8, true);
+    const jpegLen = dv.getUint32(12, true);
+
+    let off = 16;
+    const metaStr = textDecoder.decode(new Uint8Array(buf, off, jsonLen));
+    const meta = JSON.parse(metaStr);
+    off += jsonLen;
+
+    if (meta.source === "webcam") {
+      inFlightFrames = Math.max(0, inFlightFrames - 1);
+      if (!webcamActive) return;
+    } else if (meta.source === "native_cam") {
+      if (!nativeCamActive) return;
+    } else if (webcamActive || nativeCamActive) {
+      return;
+    }
+
+    if (lmLen > 0) {
+      meta.landmarks = new Float32Array(buf.slice(off, off + lmLen));
+      off += lmLen;
+    }
+
+    if (vertsLen > 0) {
+      const verts = new Float32Array(buf.slice(off, off + vertsLen));
+      off += vertsLen;
+      if (meshTriangles && sharedNormals) {
+        if (sharedNormals.length !== verts.length) {
+          sharedNormals = new Float32Array(verts.length);
+        }
+        computeVertexNormals(verts, meshTriangles, sharedNormals);
+        if (studioRenderer) studioRenderer.updateVertices(verts, sharedNormals);
+        if (arRenderer) arRenderer.updateVertices(verts, sharedNormals);
+      }
+    }
+
+    latestMeta = meta;
+    updateTelemetry(meta);
+
+    if (jpegLen > 0 && !webcamActive) {
+      const jpegSlice = new Uint8Array(buf, off, jpegLen);
+      const blob = new Blob([jpegSlice], { type: "image/jpeg" });
+      const seq = ++bitmapSeq;
+      const expectedNative = nativeCamActive;
+      createImageBitmap(blob).then((bmp) => {
+        if (webcamActive || nativeCamActive !== expectedNative || seq < lastDrawnBitmapSeq) {
+          bmp.close();
+          return;
+        }
+        lastDrawnBitmapSeq = seq;
+        els.sampleCanvas.style.display = "block";
+        els.videoFeed.style.display = "none";
+        if (els.sampleCanvas.width !== bmp.width || els.sampleCanvas.height !== bmp.height) {
+          els.sampleCanvas.width = bmp.width;
+          els.sampleCanvas.height = bmp.height;
+        }
+        sampleCtx.drawImage(bmp, 0, 0);
+        bmp.close();
+        syncOverlaySize(meta.width, meta.height);
+        draw2DOverlay(meta);
+        drawArMesh(meta);
+      }).catch(() => {});
+    } else if (webcamActive && meta.source === "webcam") {
+      syncOverlaySize(meta.width, meta.height);
+      draw2DOverlay(meta);
+      drawArMesh(meta);
+    }
+  }
+
+  // -------------------- JSON WebSocket Control Messages --------------------
+  function handleJsonMessage(msg) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.error === "native_cam_unavailable") {
+      nativeCamActive = false;
+      els.btnNativeCam.textContent = "Native Mac Cam";
+      els.btnNativeCam.classList.remove("active-cam");
+      updateMirrorClass();
+      showToast(msg.message || "Native Mac camera is unavailable. Falling back to sample video.");
+      startSample(els.sampleSelect.value);
+    } else if (msg.error) {
+      showToast(msg.message || String(msg.error));
+    }
+  }
+
+  // -------------------- Webcam Capture Loop (1-Frame Pipelining, 480w @ Q72) --------------------
+  function pumpWebcamFrame() {
+    if (!webcamActive) return;
+    const now = performance.now();
+    if (inFlightFrames >= MAX_IN_FLIGHT && now - lastWebcamSendTime > 600) {
+      inFlightFrames = 0;
+    }
+    if (
+      ws &&
+      ws.readyState === WebSocket.OPEN &&
+      inFlightFrames < MAX_IN_FLIGHT &&
+      now - lastWebcamSendTime >= MIN_SEND_INTERVAL_MS &&
+      els.videoFeed.readyState >= 2
+    ) {
+      const vw = els.videoFeed.videoWidth;
+      const vh = els.videoFeed.videoHeight;
+      if (vw > 0 && vh > 0) {
+        const targetW = Math.min(480, vw);
+        const targetH = Math.round(vh * (targetW / vw));
+        if (els.captureCanvas.width !== targetW || els.captureCanvas.height !== targetH) {
+          els.captureCanvas.width = targetW;
+          els.captureCanvas.height = targetH;
+        }
+        captureCtx.drawImage(els.videoFeed, 0, 0, targetW, targetH);
+        inFlightFrames++;
+        lastWebcamSendTime = now;
+        els.captureCanvas.toBlob((blob) => {
+          if (!blob || !webcamActive || !ws || ws.readyState !== WebSocket.OPEN) {
+            inFlightFrames = Math.max(0, inFlightFrames - 1);
+            return;
+          }
+          blob.arrayBuffer().then((ab) => {
+            if (ws && ws.readyState === WebSocket.OPEN && webcamActive) {
+              ws.send(ab);
+            } else {
+              inFlightFrames = Math.max(0, inFlightFrames - 1);
+            }
+          }).catch(() => {
+            inFlightFrames = Math.max(0, inFlightFrames - 1);
+          });
+        }, "image/jpeg", 0.72);
+      }
+    }
+    requestAnimationFrame(pumpWebcamFrame);
+  }
+
+  async function startWebcam() {
+    try {
+      if (nativeCamActive) stopNativeCam(false);
+      webcamStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        audio: false,
+      });
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ action: "stop_sample" }));
+      }
+      webcamActive = true;
+      inFlightFrames = 0;
+      lastWebcamSendTime = 0;
+      lastFrameTimes = [];
+      els.videoFeed.srcObject = webcamStream;
+      await els.videoFeed.play();
+      els.videoFeed.style.display = "block";
+      els.sampleCanvas.style.display = "none";
+      els.btnWebcam.textContent = "Stop Webcam";
+      els.btnWebcam.classList.remove("primary");
+      els.btnWebcam.classList.add("active-cam");
+      els.feedTitle.textContent = "Live FaceTime Webcam + GNM Tracking Overlay";
+      updateMirrorClass();
+      requestAnimationFrame(pumpWebcamFrame);
+    } catch (err) {
+      showToast("Could not open browser webcam: " + err.message + " — allow camera permission or try Native Mac Cam / bundled sample.");
+    }
+  }
+
+  function stopWebcam(resumeSample = true) {
+    webcamActive = false;
+    inFlightFrames = 0;
+    lastWebcamSendTime = 0;
+    if (webcamStream) {
+      webcamStream.getTracks().forEach((t) => t.stop());
+      webcamStream = null;
+    }
+    els.videoFeed.srcObject = null;
+    els.videoFeed.style.display = "none";
+    els.sampleCanvas.style.display = "block";
+    els.btnWebcam.textContent = "Start Live Webcam";
+    els.btnWebcam.classList.remove("active-cam");
+    els.btnWebcam.classList.add("primary");
+    updateMirrorClass();
+    if (resumeSample) startSample(els.sampleSelect.value);
+  }
+
+  function startNativeCam() {
+    hideToast();
+    if (webcamActive) stopWebcam(false);
+    nativeCamActive = true;
+    lastFrameTimes = [];
+    els.videoFeed.style.display = "none";
+    els.sampleCanvas.style.display = "block";
+    els.btnNativeCam.textContent = "Stop Mac Cam";
+    els.btnNativeCam.classList.add("active-cam");
+    els.feedTitle.textContent = "Native Mac Camera + GNM Tracking Overlay";
+    updateMirrorClass();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action: "start_native_cam" }));
+    }
+  }
+
+  function stopNativeCam(resumeSample = true) {
+    nativeCamActive = false;
+    els.btnNativeCam.textContent = "Native Mac Cam";
+    els.btnNativeCam.classList.remove("active-cam");
+    updateMirrorClass();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action: "stop_native_cam" }));
+    }
+    if (resumeSample) startSample(els.sampleSelect.value);
+  }
+
+  function startSample(sampleId) {
+    if (webcamActive) stopWebcam(false);
+    if (nativeCamActive) stopNativeCam(false);
+    lastFrameTimes = [];
+    els.videoFeed.style.display = "none";
+    els.sampleCanvas.style.display = "block";
+    els.feedTitle.textContent = `Bundled Sample (${sampleId.split("/")[1]}) + GNM Tracking Overlay`;
+    updateMirrorClass();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action: "start_sample", sample_id: sampleId }));
+    }
+  }
+
+  // -------------------- UI Event Bindings --------------------
+  els.btnWebcam.addEventListener("click", () => {
+    if (webcamActive) stopWebcam(true);
+    else startWebcam();
+  });
+  els.btnNativeCam.addEventListener("click", () => {
+    if (nativeCamActive) stopNativeCam(true);
+    else startNativeCam();
+  });
+  els.btnSample.addEventListener("click", () => startSample(els.sampleSelect.value));
+  els.sampleSelect.addEventListener("change", () => startSample(els.sampleSelect.value));
+  els.modeSelect.addEventListener("change", () => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action: "set_mode", mode: els.modeSelect.value }));
+    }
+  });
+  els.gmrHzSelect.addEventListener("change", () => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action: "set_gmr_hz", max_hz: parseFloat(els.gmrHzSelect.value) }));
+    }
+  });
+  els.chkAllOxr.addEventListener("change", () => {
+    lastOxrKey = "";
+    if (latestMeta) updateTelemetry(latestMeta);
+  });
+  els.btnReset.addEventListener("click", () => {
+    lastOxrKey = "";
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action: "reset" }));
+    }
+  });
+
+  // -------------------- WebSocket Connection --------------------
+  function connectWS() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/ws/track`);
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => {
+      els.connDot.classList.remove("offline");
+      inFlightFrames = 0;
+      lastWebcamSendTime = 0;
+      ws.send(JSON.stringify({ action: "set_mode", mode: els.modeSelect.value }));
+      ws.send(JSON.stringify({ action: "set_gmr_hz", max_hz: parseFloat(els.gmrHzSelect.value) }));
+      if (nativeCamActive) {
+        ws.send(JSON.stringify({ action: "start_native_cam" }));
+      } else if (!webcamActive) {
+        startSample(els.sampleSelect.value);
+      }
+    };
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        handleBinaryPacket(ev.data);
+      } else if (typeof ev.data === "string") {
+        try {
+          handleJsonMessage(JSON.parse(ev.data));
+        } catch (_) {}
+      }
+    };
+    ws.onclose = () => {
+      els.connDot.classList.add("offline");
+      inFlightFrames = 0;
+      lastWebcamSendTime = 0;
+      els.trackPill.textContent = "Reconnecting...";
+      els.trackPill.classList.add("searching");
+      setTimeout(connectWS, 1500);
+    };
+  }
+
+  // -------------------- Bootstrap --------------------
+  async function init() {
+    try {
+      els.loadingDetail.textContent = "Fetching GNM Head v4 mesh topology & colors...";
+      const [topoRes, triRes, colRes, tplRes] = await Promise.all([
+        fetch("/api/topology"),
+        fetch("/api/mesh/triangles"),
+        fetch("/api/mesh/colors"),
+        fetch("/api/mesh/template"),
+      ]);
+      topology = await topoRes.json();
+      if (topology.accelerator) updateAcceleratorBadge(topology.accelerator);
+      const triangles = new Uint32Array(await triRes.arrayBuffer());
+      const colors = new Float32Array(await colRes.arrayBuffer());
+      const templateVerts = new Float32Array(await tplRes.arrayBuffer());
+      const wireIndices = buildWireframeIndices(triangles);
+
+      meshTriangles = triangles;
+      sharedNormals = new Float32Array(templateVerts.length);
+      computeVertexNormals(templateVerts, meshTriangles, sharedNormals);
+
+      // Populate sample selector
+      els.sampleSelect.innerHTML = "";
+      for (const s of topology.samples) {
+        const opt = document.createElement("option");
+        opt.value = s.id;
+        opt.textContent = s.label;
+        els.sampleSelect.appendChild(opt);
+      }
+
+      els.loadingDetail.textContent = "Initializing WebGL2 3D head renderers...";
+      studioRenderer = new GNMMeshRenderer(els.studioCanvas, false);
+      studioRenderer.initMesh(templateVerts, sharedNormals, colors, triangles, wireIndices);
+      arRenderer = new GNMMeshRenderer(els.arCanvas, true);
+      arRenderer.initMesh(templateVerts, sharedNormals, colors, triangles, wireIndices);
+
+      setupOrbitControls();
+      requestAnimationFrame(studioLoop);
+      connectWS();
+      els.loadingBanner.style.display = "none";
+    } catch (err) {
+      els.loadingDetail.textContent = "Failed to initialize: " + err.message;
+      console.error(err);
+    }
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
