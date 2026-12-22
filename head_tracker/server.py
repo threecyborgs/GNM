@@ -1,3 +1,17 @@
+# Copyright 2026 threecyborgs
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """FastAPI + WebSocket server for the interactive GNM Head-Tracking Studio."""
 
 from __future__ import annotations
@@ -6,14 +20,15 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import logging
+import os
 from pathlib import Path
 import struct
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import cv2
 from fastapi import FastAPI
-from fastapi import HTTPException
 from fastapi import Response
 from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
@@ -22,6 +37,7 @@ import numpy as np
 
 from head_tracker.camera import CameraUnavailableError
 from head_tracker.camera import NativeCamera
+from head_tracker.gmr_worker import VERTS_I16_SCALE
 from head_tracker.tracker import GNMHeadTracker
 
 logging.basicConfig(
@@ -33,9 +49,49 @@ logger = logging.getLogger("head_tracker.server")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SAMPLE_TARGET_FPS = 30.0
 SAMPLE_JPEG_QUALITY = 85
-NATIVE_CAM_JPEG_QUALITY = 78
+NATIVE_CAM_JPEG_QUALITY = 76
+_MAX_WS_FRAME_BYTES = 4 * 1024 * 1024
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 _tracker: GNMHeadTracker | None = None
+
+
+def _is_allowed_ws_origin(
+    origin: str | None, host_header: str | None
+) -> bool:
+  """Prevents Cross-Site WebSocket Hijacking (CSWSH) from arbitrary browser origins.
+
+  Non-browser clients omit ``Origin`` (allowed). Browser connections must match
+  either a loopback origin on the same port or the server's ``Host`` header.
+  """
+  if not origin:
+    return True
+  parsed = urlparse(origin)
+  if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    return False
+  origin_host = parsed.hostname.lower()
+  origin_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+
+  expected_host = ""
+  expected_port: int | None = None
+  if host_header:
+    hp = urlparse(f"http://{host_header}")
+    expected_host = (hp.hostname or "").lower()
+    expected_port = hp.port or (443 if parsed.scheme == "https" else 80)
+
+  if expected_port is not None and origin_port != expected_port:
+    return False
+  if origin_host in _LOOPBACK_HOSTS and (not expected_host or expected_host in _LOOPBACK_HOSTS):
+    return True
+  return bool(expected_host) and origin_host == expected_host
+
+
+def _native_cam_allowed() -> bool:
+  """Disables server-side native camera when bound non-loopback unless explicitly allowed."""
+  bind_host = os.environ.get("GNM_BIND_HOST", "127.0.0.1").strip().lower()
+  if bind_host in _LOOPBACK_HOSTS:
+    return True
+  return os.environ.get("GNM_ALLOW_REMOTE_CAM", "0") == "1"
 
 
 def get_tracker() -> GNMHeadTracker:
@@ -55,6 +111,8 @@ async def lifespan(_app: FastAPI):
   )
   yield
   logger.info("Shutting down GNMHeadTracker server.")
+  if _tracker is not None:
+    _tracker.close()
 
 
 app = FastAPI(title="GNM Head-Tracking Studio", lifespan=lifespan)
@@ -85,6 +143,12 @@ async def mesh_triangles() -> Response:
   return Response(content=data, media_type="application/octet-stream")
 
 
+@app.get("/api/mesh/cornea")
+async def mesh_cornea() -> Response:
+  data = get_tracker().cornea_triangles.astype("<u4", copy=False).tobytes()
+  return Response(content=data, media_type="application/octet-stream")
+
+
 @app.get("/api/mesh/colors")
 async def mesh_colors() -> Response:
   data = get_tracker().vertex_colors.astype("<f4", copy=False).tobytes()
@@ -100,18 +164,48 @@ async def mesh_template() -> Response:
 def _pack_ws_packet(
     meta: dict[str, Any],
     landmarks: np.ndarray | None = None,
-    vertices: np.ndarray | None = None,
+    vertices: np.ndarray | bytes | None = None,
     jpeg_bytes: bytes | None = None,
+    *,
+    verts_fmt: str = "f32",
 ) -> bytes:
-  """Packs v2 binary WebSocket packet.
+  """Packs v2 binary WebSocket packet (supports pre-quantized int16 or float32 vertices).
 
   Header (16 bytes, little-endian ``<IIII``):
     ``[uint32 json_len][uint32 landmarks_len][uint32 verts_len][uint32 jpeg_len]``
   Payload:
     ``json_bytes + landmarks_bytes + verts_bytes + img_bytes``
   """
+  if vertices is not None:
+    if isinstance(vertices, (bytes, bytearray)):
+      if verts_fmt == "i16":
+        verts_bytes = bytes(vertices)
+        meta["verts_fmt"] = "i16"
+        meta["verts_scale"] = VERTS_I16_SCALE
+      else:
+        deq = (
+            np.frombuffer(vertices, dtype="<i2").astype("<f4")
+            * np.float32(1.0 / VERTS_I16_SCALE)
+        )
+        verts_bytes = deq.tobytes()
+        meta["verts_fmt"] = "f32"
+    elif verts_fmt == "i16":
+      safe_verts = np.nan_to_num(vertices, nan=0.0, posinf=0.0, neginf=0.0)
+      verts_i16 = np.clip(
+          np.rint(safe_verts * VERTS_I16_SCALE), -32768.0, 32767.0
+      ).astype("<i2")
+      verts_bytes = verts_i16.tobytes()
+      meta["verts_fmt"] = "i16"
+      meta["verts_scale"] = VERTS_I16_SCALE
+    else:
+      safe_verts = np.nan_to_num(vertices, nan=0.0, posinf=0.0, neginf=0.0)
+      verts_bytes = safe_verts.astype("<f4", copy=False).tobytes()
+      meta["verts_fmt"] = "f32"
+  else:
+    verts_bytes = b""
+
   json_bytes = json.dumps(meta, separators=(",", ":")).encode("utf-8")
-  # Space-pad JSON to a 4-byte boundary so Float32Array views are 4-byte aligned.
+  # Space-pad JSON to a 4-byte boundary so typed array views are 4-byte aligned.
   pad = (-len(json_bytes)) % 4
   if pad:
     json_bytes += b" " * pad
@@ -119,11 +213,6 @@ def _pack_ws_packet(
   landmarks_bytes = (
       landmarks.astype("<f4", copy=False).tobytes()
       if landmarks is not None
-      else b""
-  )
-  verts_bytes = (
-      vertices.astype("<f4", copy=False).tobytes()
-      if vertices is not None
       else b""
   )
   img_bytes = jpeg_bytes if jpeg_bytes is not None else b""
@@ -137,53 +226,42 @@ def _pack_ws_packet(
   return header + json_bytes + landmarks_bytes + verts_bytes + img_bytes
 
 
-def _encode_rgb_jpeg(frame_rgb: np.ndarray, quality: int) -> bytes:
-  bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
-  ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+def _encode_bgr_jpeg(frame_bgr: np.ndarray, quality: int) -> bytes:
+  ok, buf = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
   return buf.tobytes() if ok else b""
 
 
-def _process_and_encode(
-    session: Any,
-    frame_rgb: np.ndarray,
-    mode: str,
-    last_sent_mesh_version: int,
-    jpeg_quality: int,
-) -> tuple[dict[str, Any], np.ndarray | None, np.ndarray | None, bytes]:
-  meta, landmarks_f32, verts_f32 = session.process_frame(
-      frame_rgb,
-      mode=mode,
-      last_sent_mesh_version=last_sent_mesh_version,
-  )
-  jpeg = _encode_rgb_jpeg(frame_rgb, jpeg_quality)
-  return meta, landmarks_f32, verts_f32, jpeg
+def _encode_rgb_jpeg(frame_rgb: np.ndarray, quality: int) -> bytes:
+  bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
+  return _encode_bgr_jpeg(bgr, quality)
 
 
-def _decode_and_process_webcam(
-    session: Any,
-    raw_bytes: bytes,
-    mode: str,
-    last_sent_mesh_version: int,
-) -> tuple[dict[str, Any], np.ndarray | None, np.ndarray | None] | None:
+def _decode_webcam_jpeg(raw_bytes: bytes) -> np.ndarray | None:
   arr = np.frombuffer(raw_bytes, dtype=np.uint8)
   bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
   if bgr is None:
     return None
-  frame_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-  return session.process_frame(
-      frame_rgb,
-      mode=mode,
-      last_sent_mesh_version=last_sent_mesh_version,
-  )
+  return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
 
 @app.websocket("/ws/track")
 async def ws_track(websocket: WebSocket) -> None:
-  """Bidirectional WebSocket supporting browser webcam, native Mac cam, and sample videos."""
+  """Bidirectional WebSocket supporting browser webcam, native camera, and sample videos."""
+  if not _is_allowed_ws_origin(
+      websocket.headers.get("origin"), websocket.headers.get("host")
+  ):
+    logger.warning(
+        "Rejected cross-origin WebSocket connection (origin=%r, host=%r)",
+        websocket.headers.get("origin"),
+        websocket.headers.get("host"),
+    )
+    await websocket.close(code=1008)
+    return
   await websocket.accept()
   tracker = get_tracker()
   session = tracker.create_session()
   mode = "hybrid"
+  verts_fmt = "f32"
   last_mesh_version = -1
 
   ws_send_lock = asyncio.Lock()
@@ -203,6 +281,17 @@ async def ws_track(websocket: WebSocket) -> None:
   webcam_worker_busy = False
   webcam_generation = 0
 
+  # Coalescing async binary sender mailbox:
+  # - Overlaps WebSocket network flush with next-frame Pure-ANE GLR.
+  # - Never drops an unsent 3D mesh update (carries forward pending verts).
+  # - Tracks coalesced webcam acks so browser `inFlightFrames` never stalls.
+  pending_out_item: tuple[
+      dict[str, Any], np.ndarray | None, np.ndarray | bytes | None, bytes | None, int | None
+  ] | None = None
+  pending_webcam_acks = 0
+  out_packet_event = asyncio.Event()
+  out_sender_stop = asyncio.Event()
+
   async def send_text(payload: str) -> None:
     async with ws_send_lock:
       await websocket.send_text(payload)
@@ -210,6 +299,53 @@ async def ws_track(websocket: WebSocket) -> None:
   async def send_bytes(payload: bytes) -> None:
     async with ws_send_lock:
       await websocket.send_bytes(payload)
+
+  def enqueue_output(
+      meta: dict[str, Any],
+      landmarks: np.ndarray | None,
+      verts_payload: np.ndarray | bytes | None,
+      jpeg_bytes: bytes | None,
+      mesh_ver: int | None,
+  ) -> None:
+    nonlocal pending_out_item, pending_webcam_acks
+    if pending_out_item is not None:
+      old_meta, _, old_verts, _, old_ver = pending_out_item
+      if old_meta.get("source") == "webcam":
+        pending_webcam_acks += 1
+      # Preserve unsent mesh vertices if the newer frame has no mesh delta
+      if verts_payload is None and old_verts is not None:
+        verts_payload = old_verts
+        mesh_ver = old_ver
+        meta["has_mesh_update"] = True
+        if old_ver is not None:
+          meta["mesh_version"] = old_ver
+    pending_out_item = (meta, landmarks, verts_payload, jpeg_bytes, mesh_ver)
+    out_packet_event.set()
+
+  async def run_out_sender() -> None:
+    nonlocal pending_out_item, pending_webcam_acks, last_mesh_version
+    try:
+      while not out_sender_stop.is_set():
+        await out_packet_event.wait()
+        if out_sender_stop.is_set():
+          break
+        out_packet_event.clear()
+        item = pending_out_item
+        pending_out_item = None
+        if item is None:
+          continue
+        meta, lm_f32, v_payload, jpeg_b, m_ver = item
+        if meta.get("source") == "webcam":
+          meta["acks"] = 1 + pending_webcam_acks
+          pending_webcam_acks = 0
+        pkt = _pack_ws_packet(meta, lm_f32, v_payload, jpeg_b, verts_fmt=verts_fmt)
+        await send_bytes(pkt)
+        if v_payload is not None and m_ver is not None:
+          last_mesh_version = m_ver
+    except (asyncio.CancelledError, WebSocketDisconnect):
+      return
+    except Exception:  # pylint: disable=broad-exception-caught
+      logger.debug("Async WS sender stopped")
 
   def clear_webcam_pending() -> None:
     nonlocal webcam_latest_frame, webcam_generation
@@ -261,15 +397,21 @@ async def ws_track(websocket: WebSocket) -> None:
           my_gen = webcam_generation
           webcam_worker_busy = True
           try:
+            frame_rgb = await asyncio.to_thread(_decode_webcam_jpeg, raw_bytes)
+            if (
+                frame_rgb is None
+                or my_gen != webcam_generation
+                or webcam_stop.is_set()
+            ):
+              continue
             async with session_exec_lock:
               if my_gen != webcam_generation or webcam_stop.is_set():
                 continue
               result = await asyncio.to_thread(
-                  _decode_and_process_webcam,
-                  session,
-                  raw_bytes,
-                  mode,
-                  last_mesh_version,
+                  session.process_frame,
+                  frame_rgb,
+                  mode=mode,
+                  last_sent_mesh_version=last_mesh_version,
               )
             if (
                 result is None
@@ -277,13 +419,10 @@ async def ws_track(websocket: WebSocket) -> None:
                 or webcam_stop.is_set()
             ):
               continue
-            meta, landmarks_f32, verts_f32 = result
-            if verts_f32 is not None and "mesh_version" in meta:
-              last_mesh_version = meta["mesh_version"]
+            meta, landmarks_f32, verts_payload = result
+            m_ver = meta.get("mesh_version") if verts_payload is not None else None
             meta["source"] = "webcam"
-            await send_bytes(
-                _pack_ws_packet(meta, landmarks_f32, verts_f32, None)
-            )
+            enqueue_output(meta, landmarks_f32, verts_payload, None, m_ver)
           except WebSocketDisconnect:
             return
           except asyncio.CancelledError:
@@ -298,7 +437,9 @@ async def ws_track(websocket: WebSocket) -> None:
   async def run_sample_loop(sample_id: str) -> None:
     nonlocal last_mesh_version
     try:
-      frames = await asyncio.to_thread(tracker.get_sample_video, sample_id)
+      frames, jpegs = await asyncio.to_thread(
+          tracker.get_sample_video_with_jpegs, sample_id, SAMPLE_JPEG_QUALITY
+      )
     except Exception as exc:  # pylint: disable=broad-exception-caught
       await send_text(json.dumps({"error": str(exc)}))
       return
@@ -317,42 +458,34 @@ async def ws_track(websocket: WebSocket) -> None:
         t_start = time.perf_counter()
         frame_idx = idx
         frame_rgb = frames[frame_idx]
+        jpeg = jpegs[frame_idx]
         idx = (idx + 1) % num_frames
 
         async with session_exec_lock:
           if stop_sample.is_set():
             break
           if frame_idx == 0 and last_mesh_version != -1:
-            # Reset ROI cleanly at video loop boundary without wiping identity
-            with session._state_lock:  # pylint: disable=protected-access
-              session.state.roi = None
-              session.state.sigma_baseline = None
-              session.state.last_rvec = None
-              session.state.last_tvec = None
+            # Reset ROI cleanly at video loop boundary without wiping 3D identity
+            session.reset_roi()
 
-          meta, landmarks_f32, verts_f32, jpeg = await asyncio.to_thread(
-              _process_and_encode,
-              session,
+          meta, landmarks_f32, verts_payload = await asyncio.to_thread(
+              session.process_frame,
               frame_rgb,
-              mode,
-              last_mesh_version,
-              SAMPLE_JPEG_QUALITY,
+              mode=mode,
+              last_sent_mesh_version=last_mesh_version,
           )
 
         if stop_sample.is_set():
           break
-        if verts_f32 is not None and "mesh_version" in meta:
-          last_mesh_version = meta["mesh_version"]
+        m_ver = meta.get("mesh_version") if verts_payload is not None else None
         meta["source"] = "sample"
         meta["sample_id"] = sample_id
         meta["frame_idx"] = frame_idx + 1
         meta["num_frames"] = num_frames
 
-        await send_bytes(
-            _pack_ws_packet(meta, landmarks_f32, verts_f32, jpeg)
-        )
+        enqueue_output(meta, landmarks_f32, verts_payload, jpeg, m_ver)
 
-        # Cap sample playback to ~30 FPS so Metal GPU plays at natural real-time speed
+        # Pace bundled sample playback to natural 30 FPS real-time speed
         remaining = target_interval - (time.perf_counter() - t_start)
         if remaining > 0.001:
           await asyncio.sleep(remaining)
@@ -366,13 +499,13 @@ async def ws_track(websocket: WebSocket) -> None:
       logger.exception("Sample playback loop error")
 
   async def run_native_cam_loop(cam: NativeCamera) -> None:
-    nonlocal last_mesh_version
+    nonlocal last_mesh_version, native_cam
     last_seq = -1
     consecutive_empty = 0
     try:
       while not stop_native_cam.is_set():
-        frame_rgb, seq = await asyncio.to_thread(
-            cam.get_latest_frame, last_seq, 0.5
+        frame_rgb, frame_bgr, seq = await asyncio.to_thread(
+            cam.get_latest_frame_with_bgr, last_seq, 0.5
         )
         if stop_native_cam.is_set():
           break
@@ -391,27 +524,32 @@ async def ws_track(websocket: WebSocket) -> None:
         consecutive_empty = 0
         last_seq = seq
 
+        # Overlap CPU JPEG encoding (from BGR directly, skipping RGB->BGR) with ANE GLR
+        jpeg_task = asyncio.create_task(
+            asyncio.to_thread(
+                _encode_bgr_jpeg,
+                frame_bgr if frame_bgr is not None else cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR),
+                NATIVE_CAM_JPEG_QUALITY,
+            )
+        )
         async with session_exec_lock:
           if stop_native_cam.is_set():
+            jpeg_task.cancel()
             break
-          meta, landmarks_f32, verts_f32, jpeg = await asyncio.to_thread(
-              _process_and_encode,
-              session,
+          meta, landmarks_f32, verts_payload = await asyncio.to_thread(
+              session.process_frame,
               frame_rgb,
-              mode,
-              last_mesh_version,
-              NATIVE_CAM_JPEG_QUALITY,
+              mode=mode,
+              last_sent_mesh_version=last_mesh_version,
           )
+        jpeg = await jpeg_task
 
         if stop_native_cam.is_set():
           break
-        if verts_f32 is not None and "mesh_version" in meta:
-          last_mesh_version = meta["mesh_version"]
+        m_ver = meta.get("mesh_version") if verts_payload is not None else None
         meta["source"] = "native_cam"
 
-        await send_bytes(
-            _pack_ws_packet(meta, landmarks_f32, verts_f32, jpeg)
-        )
+        enqueue_output(meta, landmarks_f32, verts_payload, jpeg, m_ver)
         await asyncio.sleep(0)
     except asyncio.CancelledError:
       raise
@@ -419,7 +557,12 @@ async def ws_track(websocket: WebSocket) -> None:
       return
     except Exception:  # pylint: disable=broad-exception-caught
       logger.exception("Native camera loop error")
+    finally:
+      if native_cam is cam:
+        native_cam = None
+      await asyncio.to_thread(cam.stop)
 
+  out_sender_task = asyncio.create_task(run_out_sender())
   webcam_worker_task = asyncio.create_task(run_webcam_worker())
 
   try:
@@ -438,7 +581,14 @@ async def ws_track(websocket: WebSocket) -> None:
           continue
 
         action = cmd.get("action")
-        if action == "set_mode":
+        if action == "set_capabilities":
+          req_fmt = cmd.get("verts_fmt", "f32")
+          if req_fmt in ("i16", "f32"):
+            verts_fmt = req_fmt
+            await send_text(
+                json.dumps({"status": "capabilities_updated", "verts_fmt": verts_fmt})
+            )
+        elif action == "set_mode":
           new_mode = cmd.get("mode", "hybrid")
           if new_mode in ("hybrid", "fast", "gmr_sync"):
             mode = new_mode
@@ -447,7 +597,10 @@ async def ws_track(websocket: WebSocket) -> None:
             )
         elif action == "set_gmr_hz":
           try:
-            max_hz = max(0.0, float(cmd.get("max_hz", 10.0)))
+            raw_hz = cmd.get("max_hz", -1.0)
+            max_hz = -1.0 if raw_hz == "auto" else float(raw_hz)
+            if max_hz < 0.0:
+              max_hz = -1.0
           except (TypeError, ValueError):
             await send_text(
                 json.dumps({
@@ -460,6 +613,11 @@ async def ws_track(websocket: WebSocket) -> None:
           await send_text(
               json.dumps({"status": "gmr_hz_updated", "max_hz": max_hz})
           )
+        elif action == "pause_stream":
+          await stop_sample_loop()
+          await stop_native_cam_loop()
+          clear_webcam_pending()
+          await send_text(json.dumps({"status": "stream_paused"}))
         elif action == "reset":
           async with session_exec_lock:
             session.reset()
@@ -484,10 +642,22 @@ async def ws_track(websocket: WebSocket) -> None:
           await stop_sample_loop()
           await stop_native_cam_loop()
           clear_webcam_pending()
+          if not _native_cam_allowed():
+            await send_text(
+                json.dumps({
+                    "error": "native_cam_unavailable",
+                    "message": (
+                        "Server-side native camera is disabled on non-loopback hosts "
+                        "(pass --allow-remote-cam to enable, or use browser webcam)."
+                    ),
+                })
+            )
+            continue
           try:
             device_index = int(cmd.get("device_index", 0))
           except (TypeError, ValueError):
             device_index = 0
+          device_index = max(0, min(16, device_index))
           cam = NativeCamera(
               device_index=device_index,
               width=640,
@@ -528,6 +698,11 @@ async def ws_track(websocket: WebSocket) -> None:
 
       raw_bytes = message.get("bytes")
       if raw_bytes:
+        if len(raw_bytes) > _MAX_WS_FRAME_BYTES:
+          await send_text(
+              json.dumps({"error": "frame_too_large", "message": "Incoming frame exceeds 4 MB limit."})
+          )
+          continue
         # Stop any active server-pushed stream when browser webcam frames arrive
         if sample_task is not None or native_cam_task is not None:
           await stop_sample_loop()
@@ -547,6 +722,13 @@ async def ws_track(websocket: WebSocket) -> None:
   except Exception:  # pylint: disable=broad-exception-caught
     logger.exception("WebSocket tracking session error")
   finally:
+    out_sender_stop.set()
+    out_packet_event.set()
+    out_sender_task.cancel()
+    try:
+      await out_sender_task
+    except asyncio.CancelledError:
+      pass
     webcam_stop.set()
     webcam_frame_event.set()
     webcam_worker_task.cancel()

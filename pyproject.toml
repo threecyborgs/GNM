@@ -76,6 +76,13 @@ predict-all = [
 all = [
     "google-gnm[shape-all,predict-all]",
 ]
+studio = [
+    "ai-edge-litert",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "websockets>=12.0",
+    "coremltools>=8.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 dev = [
     "huggingface-hub",
     "kagglehub",
@@ -84,8 +91,11 @@ dev = [
     "mediapy",
 ]
 
+[project.scripts]
+gnm-studio = "head_tracker.run:main"
+
 [tool.setuptools.packages.find]
-include = ["gnm*"]
+include = ["gnm*", "head_tracker*"]
 exclude = [
     "gnm.prediction.demos",
     "gnm.prediction.demos.*",
@@ -107,4 +117,7 @@ exclude = [
     "fitter/sample_data/**/*.jpg",
     "fitter/sample_data/**/*.mp4",
     "fitter/sample_data/README.md",
+]
+"head_tracker" = [
+    "static/*.html",
 ]

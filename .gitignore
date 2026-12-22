@@ -12,3 +12,13 @@ venv/
 
 # macOS
 .DS_Store
+
+# Model weights, CoreML caches, secrets & test/lint caches
+*.mlpackage/
+*.mlmodelc/
+*.tflite
+.env
+.env.*
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

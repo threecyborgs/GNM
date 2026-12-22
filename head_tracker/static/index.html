@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0e14'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%234f9cff' stroke-width='2.5'/%3E%3Ccircle cx='12.5' cy='14' r='1.7' fill='%2334d399'/%3E%3Ccircle cx='19.5' cy='14' r='1.7' fill='%2334d399'/%3E%3Cpath d='M12 20c1.3 1.5 6.7 1.5 8 0' fill='none' stroke='%234f9cff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
 <title>GNM Head-Tracking Studio</title>
 <style>
   :root {
@@ -397,7 +398,7 @@
     </div>
     <div class="toolbar">
       <button id="btnWebcam" class="primary">Start Live Webcam</button>
-      <button id="btnNativeCam" title="Capture directly from macOS AVFoundation camera on server">Native Mac Cam</button>
+      <button id="btnNativeCam" title="Server-side OpenCV capture (low-latency local camera)">Native Camera</button>
       <select id="sampleSelect" title="Bundled GNM sample videos"></select>
       <button id="btnSample">Play Sample</button>
       <select id="modeSelect" title="Tracking pipeline mode">
@@ -406,7 +407,8 @@
         <option value="gmr_sync">Full GMR 3D Sync (Max Fidelity)</option>
       </select>
       <select id="gmrHzSelect" title="GMR 3D mesh update pacing in Hybrid mode">
-        <option value="10" selected>GMR: 10 Hz (Auto)</option>
+        <option value="-1" selected>GMR: Adaptive (2–15 Hz)</option>
+        <option value="10">GMR: 10 Hz (Fixed)</option>
         <option value="0">GMR: Max (Uncapped)</option>
         <option value="5">GMR: 5 Hz (Eco)</option>
       </select>
@@ -593,19 +595,20 @@
   }
 
   // -------------------- Smooth Vertex Normals --------------------
-  function computeVertexNormals(positions, triangles, outNormals) {
+  function computeVertexNormals(positions, triangles3, outNormals) {
     outNormals.fill(0);
-    const numTri = triangles.length / 3;
-    for (let i = 0; i < numTri; i++) {
-      const i0 = triangles[i * 3] * 3;
-      const i1 = triangles[i * 3 + 1] * 3;
-      const i2 = triangles[i * 3 + 2] * 3;
-      const ax = positions[i1] - positions[i0];
-      const ay = positions[i1 + 1] - positions[i0 + 1];
-      const az = positions[i1 + 2] - positions[i0 + 2];
-      const bx = positions[i2] - positions[i0];
-      const by = positions[i2 + 1] - positions[i0 + 1];
-      const bz = positions[i2 + 2] - positions[i0 + 2];
+    const len = triangles3.length;
+    for (let i = 0; i < len; i += 3) {
+      const i0 = triangles3[i];
+      const i1 = triangles3[i + 1];
+      const i2 = triangles3[i + 2];
+      const p0x = positions[i0], p0y = positions[i0 + 1], p0z = positions[i0 + 2];
+      const ax = positions[i1] - p0x;
+      const ay = positions[i1 + 1] - p0y;
+      const az = positions[i1 + 2] - p0z;
+      const bx = positions[i2] - p0x;
+      const by = positions[i2 + 1] - p0y;
+      const bz = positions[i2 + 2] - p0z;
       const nx = ay * bz - az * by;
       const ny = az * bx - ax * bz;
       const nz = ax * by - ay * bx;
@@ -613,10 +616,10 @@
       outNormals[i1] += nx; outNormals[i1 + 1] += ny; outNormals[i1 + 2] += nz;
       outNormals[i2] += nx; outNormals[i2 + 1] += ny; outNormals[i2 + 2] += nz;
     }
-    for (let i = 0; i < outNormals.length; i += 3) {
+    const nlen = outNormals.length;
+    for (let i = 0; i < nlen; i += 3) {
       const x = outNormals[i], y = outNormals[i + 1], z = outNormals[i + 2];
-      const len = Math.sqrt(x * x + y * y + z * z) || 1.0;
-      const inv = 1.0 / len;
+      const inv = 1.0 / (Math.sqrt(x * x + y * y + z * z) || 1.0);
       outNormals[i] = x * inv;
       outNormals[i + 1] = y * inv;
       outNormals[i + 2] = z * inv;
@@ -645,6 +648,7 @@
       this.gl = gl;
       this.ready = false;
       this.triCount = 0;
+      this.corneaCount = 0;
       this.wireCount = 0;
 
       const vs = `#version 300 es
@@ -671,7 +675,7 @@
         in vec3 vNorm;
         in vec3 vCol;
         in vec3 vViewPos;
-        uniform int uMode;       // 0=anatomical, 1=clay, 2=wire-base, 3=wire-lines
+        uniform int uMode;       // 0=anatomical, 1=clay, 2=wire-base, 3=wire-lines, 4=cornea-catchlight
         uniform float uAlpha;
         uniform float uCameraSign; // -1 for standard GL (-Z forward), +1 for OpenCV (+Z forward)
         out vec4 fragColor;
@@ -681,23 +685,35 @@
             return;
           }
           vec3 N = normalize(vNorm);
-          if (!gl_FrontFacing) N = -N;
           vec3 V = normalize(-vViewPos);
           vec3 L1 = normalize(vec3(0.45, 0.55 * (-uCameraSign), -0.75 * uCameraSign));
           vec3 L2 = normalize(vec3(-0.65, 0.2 * (-uCameraSign), -0.45 * uCameraSign));
           vec3 L3 = normalize(vec3(0.0, -0.4 * (-uCameraSign), 0.85 * uCameraSign));
 
-          float d1 = max(dot(N, L1), 0.0);
-          float d2 = max(dot(N, L2), 0.0);
+          if (uMode == 4) {
+            // Additive wet corneal catchlight + subtle Fresnel sheen (zero occlusion of iris/pupil)
+            vec3 H1 = normalize(L1 + V);
+            vec3 H2 = normalize(L2 + V);
+            float glint1 = pow(max(dot(N, H1), 0.0), 180.0) * 1.15;
+            float glint2 = pow(max(dot(N, H2), 0.0), 110.0) * 0.35;
+            float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0) * 0.14;
+            vec3 catchlight = (vec3(1.0, 0.99, 0.97) * (glint1 + glint2) + vec3(0.75, 0.88, 1.0) * fresnel) * uAlpha;
+            fragColor = vec4(catchlight, 0.0);
+            return;
+          }
+
+          // Soft wrap-diffuse studio lighting for natural sculptural skin (eliminates harsh plastic glare)
+          float d1 = max((dot(N, L1) + 0.16) / 1.16, 0.0);
+          float d2 = max((dot(N, L2) + 0.16) / 1.16, 0.0);
           float d3 = max(dot(N, L3), 0.0);
           vec3 H1 = normalize(L1 + V);
-          float spec = pow(max(dot(N, H1), 0.0), 36.0) * 0.22;
-          float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.18;
+          float spec = pow(max(dot(N, H1), 0.0), 28.0) * 0.085;
+          float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * 0.13;
 
           vec3 base = (uMode == 1) ? vec3(0.76, 0.79, 0.84) :
                       (uMode == 2) ? vec3(0.11, 0.16, 0.24) : vCol;
-          vec3 lit = base * (0.26 + 0.68 * d1 + 0.24 * d2 + 0.16 * d3)
-                   + vec3(1.0, 0.96, 0.92) * spec
+          vec3 lit = base * (0.24 + 0.68 * d1 + 0.22 * d2 + 0.14 * d3)
+                   + vec3(1.0, 0.97, 0.94) * spec
                    + vec3(0.35, 0.62, 1.0) * rim;
           fragColor = vec4(lit, uAlpha);
         }
@@ -734,9 +750,10 @@
       return p;
     }
 
-    initMesh(positions, normals, colors, triangles, wireIndices) {
+    initMesh(positions, normals, colors, triangles, wireIndices, corneaTriangles = null) {
       const gl = this.gl;
       this.triCount = triangles.length;
+      this.corneaCount = corneaTriangles ? corneaTriangles.length : 0;
       this.wireCount = wireIndices.length;
 
       this.vao = gl.createVertexArray();
@@ -763,6 +780,12 @@
       this.triIdxBuf = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.triIdxBuf);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
+
+      this.corneaIdxBuf = gl.createBuffer();
+      if (this.corneaCount > 0) {
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.corneaIdxBuf);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, corneaTriangles, gl.STATIC_DRAW);
+      }
 
       this.wireIdxBuf = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.wireIdxBuf);
@@ -793,13 +816,13 @@
       const gl = this.gl;
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
       gl.depthFunc(gl.LEQUAL);
-      if (alpha < 0.99 || shading === "wireframe") {
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      } else {
-        gl.disable(gl.BLEND);
-      }
+      // Hardware backface culling (CCW front faces in both standard GL and OpenCV projection)
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      gl.frontFace(gl.CCW);
+
       if (clearColor) {
         gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -819,14 +842,48 @@
       const modeInt = shading === "clay" ? 1 : (shading === "wireframe" ? 2 : 0);
       gl.uniform1i(this.uMode, modeInt);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.triIdxBuf);
-      gl.drawElements(gl.TRIANGLES, this.triCount, gl.UNSIGNED_INT, 0);
+
+      if (alpha < 0.99) {
+        // Depth pre-pass for translucent AR mesh: eliminates internal/back-of-head bleed-through!
+        gl.disable(gl.BLEND);
+        gl.colorMask(false, false, false, false);
+        gl.depthMask(true);
+        gl.depthFunc(gl.LESS);
+        gl.drawElements(gl.TRIANGLES, this.triCount, gl.UNSIGNED_INT, 0);
+
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(false);
+        gl.depthFunc(gl.LEQUAL);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.drawElements(gl.TRIANGLES, this.triCount, gl.UNSIGNED_INT, 0);
+      } else {
+        gl.disable(gl.BLEND);
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(true);
+        gl.drawElements(gl.TRIANGLES, this.triCount, gl.UNSIGNED_INT, 0);
+      }
+
+      // Dedicated additive wet corneal catchlight pass (anatomical / clay shading)
+      if (this.corneaCount > 0 && shading !== "wireframe") {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.depthMask(false);
+        gl.depthFunc(gl.LEQUAL);
+        gl.uniform1i(this.uMode, 4);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.corneaIdxBuf);
+        gl.drawElements(gl.TRIANGLES, this.corneaCount, gl.UNSIGNED_INT, 0);
+      }
 
       if (shading === "wireframe") {
         gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
         gl.uniform1i(this.uMode, 3);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.wireIdxBuf);
         gl.drawElements(gl.LINES, this.wireCount, gl.UNSIGNED_INT, 0);
       }
+      gl.depthMask(true);
       gl.bindVertexArray(null);
     }
   }
@@ -885,13 +942,19 @@
   const overlay2dCtx = els.overlay2d.getContext("2d");
   const sampleCtx = els.sampleCanvas.getContext("2d");
   const captureCtx = els.captureCanvas.getContext("2d");
-  const LANDMARK_COLORS = Array.from({ length: 156 }, (_, h) => `hsla(${h}, 90%, 62%, 0.9)`);
+  const LANDMARK_BINS = 16;
+  const LANDMARK_BIN_COLORS = Array.from(
+    { length: LANDMARK_BINS },
+    (_, b) => `hsla(${Math.round((b / (LANDMARK_BINS - 1)) * 155)}, 90%, 62%, 0.9)`
+  );
+  const LANDMARK_BUCKETS = Array.from({ length: LANDMARK_BINS }, () => []);
 
   const MAX_IN_FLIGHT = 2;
-  const MIN_SEND_INTERVAL_MS = 16;
+  const MIN_SEND_INTERVAL_MS = 8;
 
   let topology = null;
-  let meshTriangles = null;
+  let meshTriangles3 = null;
+  let sharedVerts = null;
   let sharedNormals = null;
   let studioRenderer = null;
   let arRenderer = null;
@@ -899,6 +962,8 @@
   let webcamStream = null;
   let webcamActive = false;
   let nativeCamActive = false;
+  let pausedForHidden = false;
+  let studioDirty = true;
   let inFlightFrames = 0;
   let lastWebcamSendTime = 0;
   let latestMeta = null;
@@ -929,8 +994,12 @@
   function updateAcceleratorBadge(accel) {
     if (!accel || accel === lastAccelValue) return;
     lastAccelValue = accel;
-    const isGpu = String(accel).toLowerCase().includes("gpu") || String(accel).toLowerCase().includes("metal");
-    els.accelBadge.textContent = isGpu ? "Metal GPU" : "CPU";
+    const s = String(accel).toLowerCase();
+    const isGpu = s.includes("gpu") || s.includes("metal") || s.includes("ane");
+    els.accelBadge.textContent =
+      s.includes("pure_ane") ? "Pure ANE + Metal" :
+      s.includes("metal") ? "Metal FP16+32" :
+      (isGpu ? "LiteRT GPU" : "CPU");
     els.accelBadge.classList.toggle("gpu", isGpu);
     els.accelBadge.classList.toggle("cpu", !isGpu);
   }
@@ -952,14 +1021,17 @@
       orbit.pitch = Math.max(-1.2, Math.min(1.2, orbit.pitch + (e.clientY - orbit.lastY) * 0.008));
       orbit.lastX = e.clientX;
       orbit.lastY = e.clientY;
+      studioDirty = true;
     });
     c.addEventListener("pointerup", () => { orbit.dragging = false; });
     c.addEventListener("wheel", (e) => {
       e.preventDefault();
       orbit.dist = Math.max(0.28, Math.min(1.25, orbit.dist * (1 + e.deltaY * 0.001)));
+      studioDirty = true;
     }, { passive: false });
     c.addEventListener("dblclick", () => {
       orbit.yaw = 0.0; orbit.pitch = 0.05; orbit.dist = 0.56;
+      studioDirty = true;
     });
   }
 
@@ -970,7 +1042,11 @@
     const sh = Math.max(1, Math.floor(sc.clientHeight * dpr));
     if (sc.width !== sw || sc.height !== sh) {
       sc.width = sw; sc.height = sh;
+      studioDirty = true;
     }
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(resizeCanvases).observe(els.studioCanvas);
   }
   window.addEventListener("resize", resizeCanvases);
 
@@ -1034,13 +1110,24 @@
 
       const r = Math.max(1.2, Math.min(w, h) * 0.0028);
       const d = r * 2;
+      for (let b = 0; b < LANDMARK_BINS; b++) LANDMARK_BUCKETS[b].length = 0;
+      const binMax = LANDMARK_BINS - 1;
       for (let i = 0; i < lm.length; i += 3) {
-        const x = lm[i] * w;
-        const y = lm[i + 1] * h;
-        const unc = lm[i + 2]; // 0=sharp, 1=uncertain
-        const hue = Math.max(0, Math.min(155, Math.round(155 * (1 - unc))));
-        ctx.fillStyle = LANDMARK_COLORS[hue];
-        ctx.fillRect(x - r, y - r, d, d);
+        const unc = lm[i + 2];
+        let bin = Math.round(binMax * (1 - unc));
+        if (bin < 0) bin = 0;
+        else if (bin > binMax) bin = binMax;
+        LANDMARK_BUCKETS[bin].push(lm[i] * w - r, lm[i + 1] * h - r);
+      }
+      for (let b = 0; b < LANDMARK_BINS; b++) {
+        const pts = LANDMARK_BUCKETS[b];
+        if (!pts.length) continue;
+        ctx.fillStyle = LANDMARK_BIN_COLORS[b];
+        ctx.beginPath();
+        for (let j = 0; j < pts.length; j += 2) {
+          ctx.rect(pts[j], pts[j + 1], d, d);
+        }
+        ctx.fill();
       }
     }
 
@@ -1100,10 +1187,10 @@
     });
   }
 
-  // -------------------- 60 FPS Studio 3D Viewport Loop --------------------
+  // -------------------- Dirty-Driven Studio 3D Viewport Loop --------------------
   function studioLoop() {
-    resizeCanvases();
-    if (studioRenderer && studioRenderer.ready && topology) {
+    if (studioDirty && !document.hidden && studioRenderer && studioRenderer.ready && topology) {
+      studioDirty = false;
       const aspect = els.studioCanvas.width / Math.max(1, els.studioCanvas.height);
       const proj = mat4Perspective(38 * Math.PI / 180, aspect, 0.05, 10.0);
 
@@ -1160,7 +1247,7 @@
 
     els.trackPill.textContent =
       meta.source === "webcam" ? "Tracking Live Webcam" :
-      meta.source === "native_cam" ? "Tracking Native Mac Cam" :
+      meta.source === "native_cam" ? "Tracking Native Camera" :
       "Tracking Sample Video";
     els.trackPill.classList.remove("searching");
 
@@ -1176,7 +1263,8 @@
     const confPct = Math.round((meta.confidence || 0) * 100);
     els.valConf.textContent = `${confPct}%`;
     els.confBar.style.width = `${confPct}%`;
-    els.gmrBadge.textContent = meta.gmr_updates > 0 ? `GMR 3D #${meta.gmr_updates}` : "GMR: warming up...";
+    const hzSuffix = meta.effective_gmr_hz ? ` @ ${Math.round(meta.effective_gmr_hz)}Hz` : "";
+    els.gmrBadge.textContent = meta.gmr_updates > 0 ? `GMR 3D #${meta.gmr_updates}${hzSuffix}` : "GMR: warming up...";
 
     // Render OpenXR blendshape bars (only rebuild DOM when GMR updates or toggle changes)
     if (meta.openxr && meta.openxr.length && topology) {
@@ -1216,7 +1304,7 @@
     off += jsonLen;
 
     if (meta.source === "webcam") {
-      inFlightFrames = Math.max(0, inFlightFrames - 1);
+      inFlightFrames = Math.max(0, inFlightFrames - (meta.acks || 1));
       if (!webcamActive) return;
     } else if (meta.source === "native_cam") {
       if (!nativeCamActive) return;
@@ -1225,24 +1313,40 @@
     }
 
     if (lmLen > 0) {
-      meta.landmarks = new Float32Array(buf.slice(off, off + lmLen));
+      // Zero-copy aligned Float32Array view (JSON is 4-byte padded by server)
+      meta.landmarks = new Float32Array(buf, off, lmLen / 4);
       off += lmLen;
     }
 
     if (vertsLen > 0) {
-      const verts = new Float32Array(buf.slice(off, off + vertsLen));
+      let verts;
+      if (meta.verts_fmt === "i16" && meta.verts_scale) {
+        const count = vertsLen / 2;
+        const i16 = new Int16Array(buf, off, count);
+        if (!sharedVerts || sharedVerts.length !== count) {
+          sharedVerts = new Float32Array(count);
+        }
+        const invScale = 1.0 / meta.verts_scale;
+        for (let i = 0; i < count; i++) {
+          sharedVerts[i] = i16[i] * invScale;
+        }
+        verts = sharedVerts;
+      } else {
+        verts = new Float32Array(buf, off, vertsLen / 4);
+      }
       off += vertsLen;
-      if (meshTriangles && sharedNormals) {
+      if (meshTriangles3 && sharedNormals) {
         if (sharedNormals.length !== verts.length) {
           sharedNormals = new Float32Array(verts.length);
         }
-        computeVertexNormals(verts, meshTriangles, sharedNormals);
+        computeVertexNormals(verts, meshTriangles3, sharedNormals);
         if (studioRenderer) studioRenderer.updateVertices(verts, sharedNormals);
         if (arRenderer) arRenderer.updateVertices(verts, sharedNormals);
       }
     }
 
     latestMeta = meta;
+    studioDirty = true;
     updateTelemetry(meta);
 
     if (jpegLen > 0 && !webcamActive) {
@@ -1280,19 +1384,32 @@
     if (!msg || typeof msg !== "object") return;
     if (msg.error === "native_cam_unavailable") {
       nativeCamActive = false;
-      els.btnNativeCam.textContent = "Native Mac Cam";
+      els.btnNativeCam.textContent = "Native Camera";
       els.btnNativeCam.classList.remove("active-cam");
       updateMirrorClass();
-      showToast(msg.message || "Native Mac camera is unavailable. Falling back to sample video.");
+      showToast(msg.message || "Native camera is unavailable. Falling back to sample video.");
       startSample(els.sampleSelect.value);
     } else if (msg.error) {
       showToast(msg.message || String(msg.error));
     }
   }
 
-  // -------------------- Webcam Capture Loop (1-Frame Pipelining, 480w @ Q72) --------------------
+  // -------------------- Webcam Capture Loop (Async Pipelining, 480w @ Q72) --------------------
+  function scheduleNextWebcamPump() {
+    if (!webcamActive) return;
+    if (typeof els.videoFeed.requestVideoFrameCallback === "function") {
+      els.videoFeed.requestVideoFrameCallback(pumpWebcamFrame);
+    } else {
+      requestAnimationFrame(pumpWebcamFrame);
+    }
+  }
+
   function pumpWebcamFrame() {
     if (!webcamActive) return;
+    if (document.hidden) {
+      scheduleNextWebcamPump();
+      return;
+    }
     const now = performance.now();
     if (inFlightFrames >= MAX_IN_FLIGHT && now - lastWebcamSendTime > 600) {
       inFlightFrames = 0;
@@ -1333,7 +1450,7 @@
         }, "image/jpeg", 0.72);
       }
     }
-    requestAnimationFrame(pumpWebcamFrame);
+    scheduleNextWebcamPump();
   }
 
   async function startWebcam() {
@@ -1357,11 +1474,11 @@
       els.btnWebcam.textContent = "Stop Webcam";
       els.btnWebcam.classList.remove("primary");
       els.btnWebcam.classList.add("active-cam");
-      els.feedTitle.textContent = "Live FaceTime Webcam + GNM Tracking Overlay";
+      els.feedTitle.textContent = "Live Webcam + GNM Tracking Overlay";
       updateMirrorClass();
-      requestAnimationFrame(pumpWebcamFrame);
+      scheduleNextWebcamPump();
     } catch (err) {
-      showToast("Could not open browser webcam: " + err.message + " — allow camera permission or try Native Mac Cam / bundled sample.");
+      showToast("Could not open browser webcam: " + err.message + " — allow camera permission or try Native Camera / bundled sample.");
     }
   }
 
@@ -1390,9 +1507,9 @@
     lastFrameTimes = [];
     els.videoFeed.style.display = "none";
     els.sampleCanvas.style.display = "block";
-    els.btnNativeCam.textContent = "Stop Mac Cam";
+    els.btnNativeCam.textContent = "Stop Camera";
     els.btnNativeCam.classList.add("active-cam");
-    els.feedTitle.textContent = "Native Mac Camera + GNM Tracking Overlay";
+    els.feedTitle.textContent = "Native Camera + GNM Tracking Overlay";
     updateMirrorClass();
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ action: "start_native_cam" }));
@@ -1401,7 +1518,7 @@
 
   function stopNativeCam(resumeSample = true) {
     nativeCamActive = false;
-    els.btnNativeCam.textContent = "Native Mac Cam";
+    els.btnNativeCam.textContent = "Native Camera";
     els.btnNativeCam.classList.remove("active-cam");
     updateMirrorClass();
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1448,10 +1565,31 @@
     lastOxrKey = "";
     if (latestMeta) updateTelemetry(latestMeta);
   });
+  els.shadingSelect.addEventListener("change", () => { studioDirty = true; });
+  els.chkFollowPose.addEventListener("change", () => { studioDirty = true; });
   els.btnReset.addEventListener("click", () => {
     lastOxrKey = "";
+    studioDirty = true;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ action: "reset" }));
+    }
+  });
+
+  // Auto-pause server GPU inference when tab is backgrounded, resume seamlessly when visible
+  document.addEventListener("visibilitychange", () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (document.hidden) {
+      pausedForHidden = true;
+      ws.send(JSON.stringify({ action: "pause_stream" }));
+    } else if (pausedForHidden) {
+      pausedForHidden = false;
+      studioDirty = true;
+      lastFrameTimes = [];
+      if (nativeCamActive) {
+        ws.send(JSON.stringify({ action: "start_native_cam" }));
+      } else if (!webcamActive) {
+        ws.send(JSON.stringify({ action: "start_sample", sample_id: els.sampleSelect.value }));
+      }
     }
   });
 
@@ -1464,9 +1602,12 @@
       els.connDot.classList.remove("offline");
       inFlightFrames = 0;
       lastWebcamSendTime = 0;
+      ws.send(JSON.stringify({ action: "set_capabilities", verts_fmt: "i16" }));
       ws.send(JSON.stringify({ action: "set_mode", mode: els.modeSelect.value }));
       ws.send(JSON.stringify({ action: "set_gmr_hz", max_hz: parseFloat(els.gmrHzSelect.value) }));
-      if (nativeCamActive) {
+      if (document.hidden) {
+        pausedForHidden = true;
+      } else if (nativeCamActive) {
         ws.send(JSON.stringify({ action: "start_native_cam" }));
       } else if (!webcamActive) {
         startSample(els.sampleSelect.value);
@@ -1495,22 +1636,29 @@
   async function init() {
     try {
       els.loadingDetail.textContent = "Fetching GNM Head v4 mesh topology & colors...";
-      const [topoRes, triRes, colRes, tplRes] = await Promise.all([
+      const [topoRes, triRes, corneaRes, colRes, tplRes] = await Promise.all([
         fetch("/api/topology"),
         fetch("/api/mesh/triangles"),
+        fetch("/api/mesh/cornea"),
         fetch("/api/mesh/colors"),
         fetch("/api/mesh/template"),
       ]);
       topology = await topoRes.json();
       if (topology.accelerator) updateAcceleratorBadge(topology.accelerator);
       const triangles = new Uint32Array(await triRes.arrayBuffer());
+      const corneaTriangles = corneaRes.ok ? new Uint32Array(await corneaRes.arrayBuffer()) : new Uint32Array(0);
       const colors = new Float32Array(await colRes.arrayBuffer());
       const templateVerts = new Float32Array(await tplRes.arrayBuffer());
       const wireIndices = buildWireframeIndices(triangles);
 
-      meshTriangles = triangles;
+      // Compute smooth normals over both primary and cornea triangles (disjoint vertices)
+      meshTriangles3 = new Uint32Array(triangles.length + corneaTriangles.length);
+      for (let i = 0; i < triangles.length; i++) meshTriangles3[i] = triangles[i] * 3;
+      const cOff = triangles.length;
+      for (let i = 0; i < corneaTriangles.length; i++) meshTriangles3[cOff + i] = corneaTriangles[i] * 3;
+      sharedVerts = new Float32Array(templateVerts.length);
       sharedNormals = new Float32Array(templateVerts.length);
-      computeVertexNormals(templateVerts, meshTriangles, sharedNormals);
+      computeVertexNormals(templateVerts, meshTriangles3, sharedNormals);
 
       // Populate sample selector
       els.sampleSelect.innerHTML = "";
@@ -1523,11 +1671,13 @@
 
       els.loadingDetail.textContent = "Initializing WebGL2 3D head renderers...";
       studioRenderer = new GNMMeshRenderer(els.studioCanvas, false);
-      studioRenderer.initMesh(templateVerts, sharedNormals, colors, triangles, wireIndices);
+      studioRenderer.initMesh(templateVerts, sharedNormals, colors, triangles, wireIndices, corneaTriangles);
       arRenderer = new GNMMeshRenderer(els.arCanvas, true);
-      arRenderer.initMesh(templateVerts, sharedNormals, colors, triangles, wireIndices);
+      arRenderer.initMesh(templateVerts, sharedNormals, colors, triangles, wireIndices, corneaTriangles);
 
       setupOrbitControls();
+      resizeCanvases();
+      studioDirty = true;
       requestAnimationFrame(studioLoop);
       connectWS();
       els.loadingBanner.style.display = "none";
