@@ -513,6 +513,27 @@ class GNMHeadTracker:
       self.triangles = np.ascontiguousarray(all_tris)
       self.cornea_triangles = np.zeros((0, 3), dtype=np.uint32)
 
+    # Precompute rigid-landmark PnP mask (excludes non-rigid tongue, lips, jaw, teeth,
+    # eyeballs, and neck vertices so speech/expressions never cause head-pose snaps).
+    sw_lm = np.asarray(gnm_head.skinning_weights, dtype=np.float32)[:, self.landmark_indices]
+    non_rigid = (sw_lm[0] > 1e-4) | (sw_lm[2] > 1e-4) | (sw_lm[3] > 1e-4)
+    for gname in (
+        "tongue",
+        "upper_lip",
+        "lower_lip",
+        "upper_lip_region",
+        "lower_lip_region",
+        "chin_region",
+        "teeth",
+    ):
+      gidx = group_lookup.get(gname)
+      if gidx is not None:
+        non_rigid |= (
+            np.asarray(gnm_head.vertex_groups[gidx], dtype=np.float32)[self.landmark_indices]
+            > 0.1
+        )
+    self._rigid_pnp_mask: np.ndarray = ~non_rigid
+
     self.template_vertices = np.asarray(
         gnm_head.template_vertex_positions, dtype=np.float32
     )
@@ -1332,15 +1353,21 @@ class TrackingSession:
       with self._state_lock:
         obj_3d = self.state.local_landmark_3d
 
-    # 3. Solve 6-DoF rigid head pose via fast warm-start PnP (80 lowest-sigma landmarks)
+    # 3. Solve 6-DoF rigid head pose via fast warm-start PnP on rigid skull/face landmarks
+    #    (consistent 341-pt rigid subset prevents expression/tongue motion from snapping pose).
     t_pnp = time.perf_counter()
     sigma_scalar = img_sigmas.mean(axis=-1)
-    valid_indices = np.flatnonzero(in_frame & np.isfinite(sigma_scalar))
-    if len(valid_indices) > 80:
-      top_k = np.argpartition(sigma_scalar[valid_indices], 80)[:80]
-      pnp_idx = valid_indices[top_k]
+    finite_in_frame = in_frame & np.isfinite(sigma_scalar)
+    rigid_valid = np.flatnonzero(finite_in_frame & self.tracker._rigid_pnp_mask)  # pylint: disable=protected-access
+    if len(rigid_valid) >= 16:
+      pnp_idx = rigid_valid
     else:
-      pnp_idx = valid_indices
+      valid_indices = np.flatnonzero(finite_in_frame)
+      if len(valid_indices) > 80:
+        top_k = np.argpartition(sigma_scalar[valid_indices], 80)[:80]
+        pnp_idx = valid_indices[top_k]
+      else:
+        pnp_idx = valid_indices
 
     pts_3d = obj_3d[pnp_idx]
     pts_2d = coords[pnp_idx].astype(np.float64)
